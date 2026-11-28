@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDatabase } from './lib/database.mjs';
+import { configError, describeFailure } from './lib/errors.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 export const SECTIONS = ['Altocumulos', 'Cirrus', 'Stratus', 'Nimbus', 'Currency'];
@@ -47,7 +48,11 @@ function csvCell(value) {
 export function createApp({ db = createDatabase(), now = () => Date.now(), cooldownMs = 10000,
   setupToken = process.env.SETUP_TOKEN || '', deviceKey = process.env.DEVICE_API_KEY || '',
   appOrigin = process.env.APP_ORIGIN || '', secureCookies = true } = {}) {
-  if (!/^[a-f0-9]{64}$/i.test(setupToken) || !/^[a-f0-9]{64}$/i.test(deviceKey) || setupToken === deviceKey) throw Error('Set SETUP_TOKEN and DEVICE_API_KEY to separate random 64-character hexadecimal values.');
+  setupToken = setupToken.trim(); deviceKey = deviceKey.trim();
+  appOrigin = appOrigin.trim().replace(/\/+$/, '');
+  if (!/^[a-f0-9]{64}$/i.test(setupToken)) throw configError('CONFIG_SETUP_TOKEN');
+  if (!/^[a-f0-9]{64}$/i.test(deviceKey)) throw configError('CONFIG_DEVICE_API_KEY');
+  if (setupToken === deviceKey) throw configError('CONFIG_KEYS_MATCH');
   const getSetting = async key => key === 'device_key' ? deviceKey : (await db.prepare('SELECT value FROM settings WHERE key=?').get(key))?.value;
   const setSetting = async (key, value) => (await db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key, String(value)));
   const iso = () => new Date(now()).toISOString();
@@ -121,8 +126,10 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         if (req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'Cross-site request blocked.');
       }
       if (route === '/api/health' && method === 'GET') {
-        await db.prepare('SELECT 1').get();
-        return json(res, 200, { ok: true, app: 'phonekeep-cloud' });
+        await db.prepare('SELECT 1 FROM teachers LIMIT 1').get();
+        await db.prepare('SELECT 1 FROM students LIMIT 1').get();
+        await db.prepare('SELECT 1 FROM events LIMIT 1').get();
+        return json(res, 200, { ok: true, app: 'phonekeep-cloud', version: '2.1.0', database: 'ready' });
       }
       if (route === '/api/device/heartbeat' && method === 'POST') {
         (await deviceAuth(req)); const b = await body(req); const device = textField(b.device_id, 'Device ID', 40);
@@ -309,7 +316,12 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
       let status = error.status || 500; let message = error.message;
       if (error.code === '23505' && (error.constraint_name || error.constraint) === 'students_uid_key') { status = 409; message = 'This RFID card is already assigned to a student (including archived students).'; }
       else if (error.code === '23505' && (error.constraint_name || error.constraint) === 'students_student_no_key') { status = 409; message = 'This student ID is already registered.'; }
-      if (status === 500) { console.error('PhoneKeep request failed:', error.code || error.name); message = 'Server unavailable. No success was confirmed. Check the database connection and Vercel logs.'; }
+      if (status === 500) {
+        const diagnostic = describeFailure(error);
+        console.error('PhoneKeep request failed:', diagnostic.code);
+        if (!res.headersSent) return json(res, 503, { ok: false, ...diagnostic });
+        return res.end();
+      }
       if (!res.headersSent) json(res, status, { ok: false, error: message }); else res.end();
     }
   };

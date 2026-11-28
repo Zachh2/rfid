@@ -20,7 +20,7 @@ Halimbawa lang ng format, hindi totoong credentials:
 postgresql://postgres.PROJECT_REF:URL_ENCODED_PASSWORD@YOUR_POOLER_HOST:6543/postgres
 ```
 
-Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kung humingi ng custom CA certificate ang connection, i-download ito sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa Vercel variable na `DATABASE_CA_CERT`. Pinapanatili ng code ang standard trusted CAs at idinadagdag ang certificate na ito. [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres)
+Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kasama na sa version 2.1.0 ang official Supabase CA certificate kaya hindi kailangan ng dagdag na variable para sa karaniwang hosted Supabase connection. Kung nagbago ang certificate ng project, i-download ang bago sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa optional Vercel variable na `DATABASE_CA_CERT`. Nananatiling naka-enable ang certificate verification. Tingnan ang [certificate update](SUPABASE-TLS.md) at [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
 ## 2. Gumawa ng dalawang private keys
 
@@ -107,7 +107,10 @@ Kung nakalimutan ang teacher password, ang database owner lang ang dapat gumamit
 |---|---|
 | Cloud setup is incomplete | Check ang environment variable names/values; run schema.sql; redeploy after changing variables |
 | Server unavailable | Check kung paused ang Supabase, tama ang transaction-pooler URL/password, at reachable ang DB; tingnan ang Vercel Function logs |
-| Certificate error sa database | Idagdag ang tamang `DATABASE_CA_CERT`; huwag patayin ang certificate verification |
+| SELF_SIGNED_CERT_IN_CHAIN / DATABASE_TLS_UNTRUSTED | I-deploy ang version 2.1.0 na may official Supabase CA; tingnan ang SUPABASE-TLS.md |
+| CONFIG_DATABASE_CA_CERT | Alisin ang maling optional certificate value para gamitin ang bundled Supabase CA, saka redeploy |
+| DATABASE_AUTH_FAILED | Itama ang database password at pooler username sa DATABASE_URL, saka redeploy |
+| DATABASE_SCHEMA_MISSING | I-run ang buong supabase/schema.sql sa parehong project ng DATABASE_URL |
 | Incorrect username/password | Teacher account credentials ang gamitin, hindi Supabase/Vercel login |
 | Too many attempts | Maghintay ng 15 minutes; persistent ang login throttle |
 | Cross-origin request blocked | Itama ang `APP_ORIGIN` sa eksaktong production domain, redeploy, at doon buksan ang site |
