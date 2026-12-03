@@ -1,9 +1,0 @@
-node_modules/
-.env
-.env.*
-!.env.example
-.vercel/
-data/
-*.sqlite*
-*.log
-firmware/PhoneKeep/config.h
