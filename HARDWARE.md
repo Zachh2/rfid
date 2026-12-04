@@ -29,19 +29,19 @@ For a two-wire active buzzer whose current or voltage rating is unsuitable for G
 
 ## Upload
 
-Deploy website 3.0.0 first. Install esp32 by Espressif Systems 4.0.0, MFRC522 1.4.12, hd44780 by Bill Perry 1.3.2, and ArduinoJson 7.4.3 in Arduino IDE. LittleFS, WiFi, HTTPClient, NetworkClientSecure, SPI, Wire and Preferences come with the ESP32 core.
+Deploy website 3.1.0 first. Install esp32 by Espressif Systems 4.0.0, MFRC522 1.4.12, hd44780 by Bill Perry 1.3.2, and ArduinoJson 7.4.3 in Arduino IDE. LittleFS, WiFi, HTTPClient, NetworkClientSecure, SPI, Wire and Preferences come with the ESP32 core.
 
-Open firmware/PhoneKeep/PhoneKeep.ino. Keep trust.h next to the sketch. Download config.h from teacher Settings or reuse your original private config.h. The ZIP contains placeholders only. Configure optional Wi-Fi, production SERVER_URL, and matching DEVICE_API_KEY. Empty WIFI_SSID disables network use; scans and USB sync still work.
+Open firmware/PhoneKeep/PhoneKeep.ino. Replace the old trust.h with the new one from this ZIP and keep it next to the sketch. Download config.h from teacher Settings or reuse your original private config.h. The ZIP contains placeholders only. For automatic sync, configure the 2.4 GHz Wi-Fi name/password, production SERVER_URL, and matching DEVICE_API_KEY. Empty WIFI_SSID disables network use; scans and USB sync still work.
 
 Select ESP32 Dev Module, the correct COM port, and the existing default 4 MB partition. Leave Erase All Flash Disabled. Verify, then Upload. If connecting stalls, hold BOOT while it connects. Close Serial Monitor before browser USB sync. Serial speed is 115200. Never upload a filesystem image onto saved records.
 
-Do Settings → Sync via USB once before using existing registered cards, to seed the cached roster and current status. The sketch uses only the supplied 20×4 LCD and pins listed above. No DS3231 is assumed.
+With Wi-Fi configured, the cached roster and current status download automatically. Wait for Auto sync connected before first use of existing cards. No USB sync is required. The sketch uses only the supplied 20×4 LCD and pins listed above. No DS3231 is assumed.
 
 ## LCD and signals
 
 Standby: Please surrender / your phone and / goodluck to your / study!
 
-A saved tap displays name (or UID), SURRENDER / UNSURRENDER, Saved on device, and time / Time not set. It stays for 8 seconds, and the next different student can replace it immediately. Green indicates saved Surrender, red indicates saved Unsurrender; an error also lights red with an explanatory LCD message. LEDs last 2 seconds. Short success beep: 70 ms. Rejected tap beep: 180 ms. A held card does not repeatedly beep or toggle; the same card has a 10-second cooldown.
+A saved tap displays name (or UID), SURRENDER / UNSURRENDER, Saved / syncing... or Saved / Wi-Fi off, and time / Time not set. Only a confirmed upload changes the line to Synced to website. It stays for 8 seconds, and the next different student can replace it immediately. Green indicates saved Surrender, red indicates saved Unsurrender; an error also lights red with an explanatory LCD message. LEDs last 2 seconds. Short success beep: 70 ms. Rejected tap beep: 180 ms. A held card does not repeatedly beep or toggle; the same card has a 10-second cooldown.
 
 Records are verified and committed to flash before success is displayed. Wi-Fi work runs in another task. The device does not require a website response before accepting the next student's card. If storage is full or fails, no new handover is accepted; export data and inspect the device rather than erasing flash.
 
@@ -51,4 +51,4 @@ If the display says Old scan pending, let the previous v2 request finish over it
 
 No firmware comments were added. The slashes inside https:// are part of the URL.
 
-References: [Espressif installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html), [LittleFS implementation](https://github.com/espressif/arduino-esp32/tree/master/libraries/LittleFS), [ISRG Root X1](https://letsencrypt.org/certs/isrgrootx1.pem), [MFRC522](https://github.com/miguelbalboa/rfid), [hd44780](https://github.com/duinoWitchery/hd44780).
+References: [Espressif installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html), [LittleFS implementation](https://github.com/espressif/arduino-esp32/tree/master/libraries/LittleFS), [Google Trust Services roots](https://pki.goog/repository/), [ISRG Root X1](https://letsencrypt.org/certs/isrgrootx1.pem), [MFRC522](https://github.com/miguelbalboa/rfid), [hd44780](https://github.com/duinoWitchery/hd44780).

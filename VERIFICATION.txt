@@ -1,28 +1,35 @@
-PHONEKEEP 3.0 VERIFICATION — 2026-12-04
+PHONEKEEP 3.1 VERIFICATION — 2026-12-04
 
-Completed:
-- 32 backend tests passed with isolated PGlite PostgreSQL.
-- Teacher authentication, private schema, CSRF, duplicates, permanent history and migration checks passed.
-- Offline surrender/return across boot IDs, checksum rejection, sequence gaps, retry idempotency and unknown times passed.
+Completed on this exact source release:
+- npm run build passed. Node 24 source/syntax checks passed.
+- 34 backend tests passed with isolated PGlite PostgreSQL. No test scans were submitted to the live production database.
+- Automatic Wi-Fi API upload changed custody without USB. Offline replay, restart and duplicate retry kept correct counts and event totals.
+- Wi-Fi heartbeat/pending progress, stale-connection detection, device authentication and separation of USB imports from Wi-Fi connectivity passed.
+- Teacher authentication, CSRF, private schema, duplicate handling, permanent history and migration checks passed.
+- Offline boot IDs, checksum rejection, sequence gaps, retry idempotency and unknown times passed.
 - Student registration response-loss retry and bulk linking of 100 queued handovers passed.
-- Headless Chrome: registration, interrupted save, form retention, no duplicate on retry, cleanup failure, surrender/return, reload, connection recovery, responsive UI passed with no JavaScript page errors.
-- Simulated USB serial protocol: sync, ACK, roster commands, JSON backup and repeated import passed. This was a protocol simulation, not a physical USB/card test.
-- Supabase additive upgrade applied. Existing 1 student, 20 events and 1 pending card were retained at verification time. RLS remains enabled on all 13 private tables.
-- Firmware compilation: a Wi-Fi-enabled build passed at 1,255,393 bytes before the final legacy-request compatibility changes. An offline-only build passed at 554,622 bytes before final message edits.
+- Headless Chrome: automatic uploads changed the visible custody count 0 -> 1 -> 0 without USB button clicks; pending progress, offline/reconnect and repeated batches passed.
+- Headless Chrome: registration, interrupted save, retained form, no duplicate on retry, cleanup failure, surrender/return, reload, connection recovery and mobile layout passed with no JavaScript page errors.
+- Simulated USB protocol and JSON re-import remained compatible. These were API/serial simulations, not physical RFID tests.
+- Strict TLS handshake and hostname verification against ci-sand.vercel.app passed with exactly the new firmware certificate bundle (ISRG Root X1 plus GTS Root R1/R2/R3/R4). The previous ISRG-only bundle failed for the observed Google Trust Services WR1 certificate chain.
+- Final configured Wi-Fi firmware compiled successfully for esp32:esp32:esp32 using ESP32 core 4.0.0, MFRC522 1.4.12, hd44780 1.3.2 and ArduinoJson 7.4.3.
+- Final firmware size: 1,270,605 / 1,310,720 bytes (96%). Static RAM: 98,664 / 327,680 bytes (30%). The default application partition fits; no partition change is required.
 
-Remaining validation:
-- Final Wi-Fi-enabled rebuild was blocked by the changed read-only sandbox; the requested elevated compile was declined when the user chose manual setup. Run Verify in Arduino IDE on this exact release before uploading.
-- Production website deployment, ESP32 upload, actual two-card scanning and power-cut tests have NOT been performed for this release.
+Not performed for this release:
+- No production deployment, database migration, ESP32 flashing, physical RFID scan or real power-cut test was performed. The user is performing setup.
+- Compilation does not prove physical wiring, power supply, Wi-Fi reception or flash endurance. Physical checks below remain required before classroom use.
 
-Physical acceptance steps after deployment:
-1. Verify/upload using ESP32 core 4.0.0, MFRC522 1.4.12, hd44780 1.3.2 and ArduinoJson 7.4.3. Keep trust.h and config.h beside PhoneKeep.ino. Keep the existing 4 MB default partition and Erase All Flash Disabled.
-2. Confirm /api/health reports 3.0.0. Sync via USB once to seed names and existing states.
-3. Tap test card A, then different card B immediately. Both should save separately; B may replace A's 8-second LCD result.
-4. Hold A over the reader: it must not repeatedly toggle. Remove it, wait beyond its 10-second cooldown, and tap again to return.
-5. Disconnect reader Wi-Fi. Repeat A/B scans; the LCD must show Saved on device without waiting on the website.
-6. After a confirmed Surrender, remove the card and disconnect power. Restore power and tap again: the cached state must produce Unsurrender. If a card remains on the antenna during startup, remove it first.
-7. Reconnect Wi-Fi or run USB sync. Check that each saved event appears once and current states match the reader. Repeat sync: history must not duplicate.
-8. With no RTC/network clock, power-off scans must show Time not set, never a made-up date. Sync time is shown separately.
-9. For a new card, first tap saves Surrender locally; sync, add student details, sync the roster, then verify its name on the LCD.
+After you deploy and upload:
+1. Confirm /api/health shows 3.1.0. Use the COMPLETE new firmware folder including trust.h and your private config.h. Do not erase flash or change its existing default partition.
+2. Configure Wi-Fi and power the reader. Wait for Auto sync connected. The initial roster downloads automatically; do not press USB sync.
+3. Tap registered card A. Check name, SURRENDER, then Synced to website. Watch Phones in custody increase automatically. Wait beyond the 10-second same-card cooldown, remove and tap A again: UNSURRENDER and count decrease automatically.
+4. Tap A, then different card B immediately. Each records separately. B may replace A's 8-second result. Holding one card must not repeatedly toggle.
+5. Turn off Wi-Fi. Scan A/B. The LCD shows Saved / Wi-Fi off; the website keeps its last confirmed counts. Restore Wi-Fi and wait for automatic replay. Check all new history events appear exactly once and counts match the final states. No USB action should be necessary.
+6. With a confirmed local Surrender and Wi-Fi still off, remove the card and disconnect power. Restore power; the next tap must produce Unsurrender from persisted state. Restore Wi-Fi and verify both saved records appear once. Remove a card left on the antenna at startup before tapping again.
+7. Power loss before the local save finishes is not a confirmed handover. Check the restored status/history before repeating the handover. A completed local save and its journal are restored on boot; an interrupted JSON mirror is rebuilt from the journal.
+8. Tap a new card. It appears under New cards after automatic upload. Add its student details. Its first tap already records Surrender; the name downloads to the LCD on the next automatic roster refresh. Do not manually reset its status to register it.
+9. Repeat a reconnect/retry. History must not duplicate. Optional USB backup/import remains available for recovery.
 
-Do not erase flash or upload a filesystem image to clear an error. Export data and inspect it. Flash is finite and the roster limit is 512 cards. The website needs internet; an offline reader cannot update it until Wi-Fi or USB transfer succeeds.
+Offline scans after full power loss may show Time not set until NTP sets the clock. Boot/uptime/order are retained. Website sync time is separate from actual scan time. A battery RTC would be needed to keep true time without network after power loss.
+
+Storage is finite; the reader stops accepting scans on a storage error or when full. The card cache limit is 512. Do not erase storage to clear an error; export and inspect records. Offline readers cannot update a cloud website until connectivity is restored.

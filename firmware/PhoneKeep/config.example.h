@@ -1,7 +1,7 @@
 #pragma once
 
-#define WIFI_SSID ""
-#define WIFI_PASSWORD ""
+#define WIFI_SSID "YOUR_WIFI_NAME"
+#define WIFI_PASSWORD "YOUR_WIFI_PASSWORD"
 
 #define SERVER_URL "https://your-project.vercel.app"
 #define DEVICE_API_KEY "COPY_FROM_TEACHER_SETTINGS"

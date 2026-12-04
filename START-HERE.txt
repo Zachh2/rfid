@@ -1,14 +1,24 @@
-PHONEKEEP 3.0 — WEBSITE + OFFLINE ESP32
+PHONEKEEP 3.1 — AUTOMATIC WI-FI SYNC
 
-1. Extract this ZIP.
-2. Upload everything INSIDE rfid-main to the GitHub repository root.
-3. Wait for Vercel Ready. /api/health must show version 3.0.0.
-4. Upload the new ESP32 sketch with trust.h and your existing private config.h.
-5. Do one Settings > Sync via USB to load existing student names and states.
-6. Test two cards and a power restart using VERIFICATION.txt.
+1. Extract this ZIP. Upload everything INSIDE rfid-main to your GitHub repository root.
+2. Wait for Vercel Ready. Open /api/health: version must be 3.1.0.
+3. Use the COMPLETE firmware/PhoneKeep folder, including the NEW trust.h.
+4. Put your private config.h beside PhoneKeep.ino. Set your 2.4 GHz Wi-Fi name/password,
+   production HTTPS URL and the same DEVICE_API_KEY as Vercel.
+   Or download config.h from website Settings after entering your Wi-Fi details.
+5. Verify and upload PhoneKeep.ino. Keep the same partition and Erase All Flash Disabled.
+6. Wait for the site to show Auto sync connected. Student names/states download automatically.
+7. Scan a registered card: the LCD shows its name/status, then Synced to website after confirmation.
+   The site updates counts automatically. NO manual USB sync is needed for normal Wi-Fi operation.
+8. Follow the outage/restart checks in VERIFICATION.txt.
 
-Supabase is already upgraded for your connected project.
-Do not erase ESP32 flash. Keep the same partition layout.
-Offline scans are saved on the reader. Website updates need Wi-Fi or later USB sync.
-Without RTC, offline scans after power loss may show Time not set.
-Read UPDATE-EXISTING.md for the exact steps.
+Wi-Fi outage: scans stay in the ESP32 JSON outbox and verified flash journal.
+Wi-Fi returns: the reader automatically retries pending records in order, without duplicates.
+Power returns: saved records and phone states are restored before scanning resumes.
+The website can only show new scans after a connection reaches the server.
+Without a battery RTC, scans after an offline power restart may show Time not set.
+
+Existing version 3.0 database: no new SQL migration is needed for this update.
+Do NOT erase ESP32 flash or overwrite config.h with blank template values.
+The ZIP contains no private Wi-Fi passwords or device keys.
+See UPDATE-EXISTING.md for details. You perform deployment and hardware testing.

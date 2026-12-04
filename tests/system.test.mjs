@@ -302,3 +302,27 @@ test('Adding details to a card with a large offline backlog links history in one
   const id=await f.add();const h=(await f.request('/api/history')).data;assert.equal(h.total,100);assert.equal((await f.request('/api/dashboard')).data.students[0].state,'unsurrender');
   assert.equal((await f.db().prepare('SELECT count(*) n FROM offline_scans WHERE event_id IS NULL').get()).n,0);
 });
+
+test('Automatic Wi-Fi upload updates custody without USB, replays a reconnect batch once, and reports pending progress',async t=>{
+  const f=await fixture(t);await f.add();
+  const status=body=>f.request('/api/device/status',{method:'POST',auth:false,headers:{'X-Device-Key':f.key()},body:{device_id:'reader-1',firmware:'3.1.0',...body}});
+  assert.equal((await status({last_sequence:1,acked_sequence:0})).status,200);
+  let board=(await f.request('/api/dashboard')).data;assert.equal(board.devices[0].online,true);assert.equal(board.devices[0].sync.pending,1);
+  const one=offlineFrame();await uploadOffline(f,[one]);
+  board=(await f.request('/api/dashboard')).data;assert.equal(board.students.filter(s=>s.state==='surrender').length,1);assert.equal(board.devices[0].sync.pending,0);
+  f.advance(26000);assert.equal((await f.request('/api/dashboard')).data.devices[0].online,false);
+  const two=offlineFrame({seq:2,state:2}),three=offlineFrame({seq:3,boot:2,state:1});
+  await status({last_sequence:3,acked_sequence:1});
+  await uploadOffline(f,[two,three]);await f.restart();await uploadOffline(f,[two,three]);
+  board=(await f.request('/api/dashboard')).data;assert.equal(board.students.filter(s=>s.state==='surrender').length,1);
+  assert.equal((await f.request('/api/history')).data.total,3);assert.equal(board.devices[0].sync.transport,'wifi');
+});
+
+test('USB import cannot masquerade as live Wi-Fi connectivity and status telemetry requires device authentication',async t=>{
+  const f=await fixture(t);await f.add();
+  assert.equal((await f.request('/api/device/status',{method:'POST',auth:false,body:{device_id:'reader-1',last_sequence:2,acked_sequence:0}})).status,401);
+  assert.equal((await f.request('/api/device/status',{method:'POST',auth:false,headers:{'X-Device-Key':f.key()},body:{device_id:'reader-1',firmware:'3.1.0',last_sequence:1,acked_sequence:2}})).status,400);
+  await f.request('/api/offline/import',{method:'POST',body:offlineBody([offlineFrame()])});
+  const board=(await f.request('/api/dashboard')).data;assert.equal(board.students[0].state,'surrender');assert.equal(board.devices[0].online,false);assert.equal(board.devices[0].sync.transport,'usb');
+  const roster=await f.request('/api/device/roster?after=0',{auth:false,headers:{'X-Device-Key':f.key()}});assert.equal(roster.data.protocol,1);
+});

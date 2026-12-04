@@ -129,7 +129,14 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
       }
       if (route === '/api/health' && method === 'GET') {
         await db.prepare('SELECT (SELECT count(*) FROM teachers) AS n,(SELECT max(sequence) FROM offline_scans) AS offline_sequence').get();
-        return json(res, 200, { ok: true, app: 'phonekeep-cloud', version: '3.0.0', database: 'ready', auto_registration: true });
+        return json(res, 200, { ok: true, app: 'phonekeep-cloud', version: '3.1.0', database: 'ready', auto_registration: true });
+      }
+      if (route === '/api/device/status' && method === 'POST') {
+        await deviceAuth(req);const b=await body(req),device=textField(b.device_id,'Device ID',40);
+        if(!Number.isSafeInteger(b.last_sequence)||!Number.isSafeInteger(b.acked_sequence)||b.acked_sequence<0||b.last_sequence<b.acked_sequence)fail(400,'Invalid reader progress.');
+        const progress=JSON.stringify({transport:'wifi',pending:b.last_sequence-b.acked_sequence,status:b.last_sequence>b.acked_sequence?'pending':'synced',firmware:textField(b.firmware,'Firmware',20)});
+        await db.prepare('INSERT INTO devices(id,last_seen,last_result) VALUES(?,?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen,last_result=excluded.last_result').run(device,iso(),progress);
+        return json(res,200,{ok:true,server_time:iso()});
       }
       if (route === '/api/device/offline-sync' && method === 'POST') {
         await deviceAuth(req);return json(res,200,await offline.sync(await body(req)));
@@ -141,12 +148,12 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         const rows=await db.prepare('SELECT id,uid,name,state,active FROM students WHERE id>? ORDER BY id LIMIT 17').all(after);
         await db.prepare('INSERT INTO devices(id,last_seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen').run(device,iso());
         const students=rows.slice(0,16).map(s=>({...s,active:!!s.active}));
-        return json(res,200,{ok:true,version:'3.0.0',mode:await getSetting('mode'),students,after:students.at(-1)?.id||0,more:rows.length>16});
+        return json(res,200,{ok:true,version:'3.1.0',protocol:1,mode:await getSetting('mode'),students,after:students.at(-1)?.id||0,more:rows.length>16});
       }
       if (route === '/api/device/heartbeat' && method === 'POST') {
         (await deviceAuth(req)); const b = await body(req); const device = textField(b.device_id, 'Device ID', 40);
         (await db.prepare('INSERT INTO devices(id,last_seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen').run(device, iso()));
-        return json(res, 200, { ok: true, mode: (await getSetting('mode')), server_time: iso(), version: '3.0.0', auto_registration: true });
+        return json(res, 200, { ok: true, mode: (await getSetting('mode')), server_time: iso(), version: '3.1.0', auto_registration: true });
       }
       if (route === '/api/device/scan' && method === 'POST') {
         (await deviceAuth(req)); const b = await body(req); const uid = uidField(b.uid); const device = textField(b.device_id, 'Device ID', 40);
@@ -229,7 +236,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
       if (route.startsWith('/api/')) {
         const s = (await getSession(req)); if (!s) fail(401, 'Please sign in as a teacher.');
         if (!['GET','HEAD'].includes(method) && !safeEqual(req.headers['x-csrf-token'], s.csrf)) fail(403, 'Session check failed. Reload and try again.');
-        if (route === '/api/offline/import' && method === 'POST') return json(res,200,await offline.sync(await body(req)));
+        if (route === '/api/offline/import' && method === 'POST') return json(res,200,await offline.sync(await body(req),'usb'));
         if (route === '/api/logout' && method === 'POST') {
           (await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(s.token_hash));
           (await db.prepare('DELETE FROM enrollment WHERE session_hash=?').run(s.token_hash));
@@ -245,7 +252,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
             coalesce((SELECT json_agg(e ORDER BY id DESC) FROM (SELECT * FROM events ORDER BY id DESC LIMIT 8) e),'[]'::json) AS recent,
             coalesce((SELECT json_agg(t) FROM (SELECT state,count(*)::integer n FROM events WHERE happened_at>=? AND happened_at<? GROUP BY state) t),'[]'::json) AS today_events,
             (SELECT value FROM settings WHERE key='mode') AS mode`).get(from,to);
-          snapshot.devices=snapshot.devices.map(d=>({...d,online:now()-Date.parse(d.last_seen)<75000}));
+          snapshot.devices=snapshot.devices.map(d=>{let sync=null;try{const parsed=JSON.parse(d.last_result);if(['wifi','usb'].includes(parsed.transport))sync=parsed;}catch{}return {...d,sync,online:sync?.transport==='wifi'&&now()-Date.parse(d.last_seen)<25000};});
           return json(res,200,{...snapshot,sections:SECTIONS,today,server_time:iso()});
         }
         if (route === '/api/students' && method === 'POST') {

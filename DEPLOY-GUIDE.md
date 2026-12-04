@@ -20,7 +20,7 @@ Halimbawa lang ng format, hindi totoong credentials:
 postgresql://postgres.PROJECT_REF:URL_ENCODED_PASSWORD@YOUR_POOLER_HOST:6543/postgres
 ```
 
-Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kasama na sa version 3.0.0 ang official Supabase CA certificate kaya hindi kailangan ng dagdag na variable para sa karaniwang hosted Supabase connection. Kung nagbago ang certificate ng project, i-download ang bago sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa optional Vercel variable na `DATABASE_CA_CERT`. Nananatiling naka-enable ang certificate verification. Tingnan ang [certificate update](SUPABASE-TLS.md) at [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
+Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kasama na sa version 3.1.0 ang official Supabase CA certificate kaya hindi kailangan ng dagdag na variable para sa karaniwang hosted Supabase connection. Kung nagbago ang certificate ng project, i-download ang bago sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa optional Vercel variable na `DATABASE_CA_CERT`. Nananatiling naka-enable ang certificate verification. Tingnan ang [certificate update](SUPABASE-TLS.md) at [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
 ## 2. Gumawa ng dalawang private keys
 
@@ -72,7 +72,7 @@ Ang `DATABASE_URL`, `SETUP_TOKEN`, at `DEVICE_API_KEY` ay server environment var
 2. Ilagay ang `SETUP_TOKEN` sa **Setup key**, pangalan ng teacher, username, at password na may hindi bababa sa 10 characters. I-confirm ang password at submit.
 3. Pagkatapos nito, teacher sign-in na ang lalabas. Hindi na puwedeng gumawa ng pangalawang account sa public setup endpoint.
 4. Sa Settings, piliin ang scanner mode. Auto toggle ang default. Para teacher-controlled ang release, gamitin ang **Surrender only** habang may klase, pagkatapos **Return only** sa dismissal.
-5. Gamitin ang **Add student** para sa pangalan, student ID, section, card UID, phone description at storage slot. I-tap ang bagong card, i-sync, at gamitin ang **New cards → Add details**. Ang unang offline tap ay may Surrender record na; ang paglagay ng pangalan ay nagli-link ng history.
+5. Gamitin ang **Add student** para sa pangalan, student ID, section, card UID, phone description at storage slot. I-tap ang bagong card, hintaying automatic na ma-upload, at gamitin ang **New cards → Add details**. Ang unang offline tap ay may Surrender record na; ang paglagay ng pangalan ay nagli-link ng history.
 
 Teacher username/password ang gamit sa PhoneKeep; hindi ito ang Vercel login o Supabase login.
 
@@ -84,7 +84,7 @@ Sa website → Settings → **Download config.h**. Ilagay ang file katabi ng `.i
 
 ## 7. Initial sync at physical test
 
-Bago gamitin ang existing cards, gawin ang Settings → Sync via USB upang makuha ng ESP32 ang names at kasalukuyang status. Sundin ang VERIFICATION.txt para sa two-card, Wi-Fi outage at power-cycle tests. Tingnan ang README.md para sa offline time at storage limits.
+Ilagay ang Wi-Fi settings at i-upload ang buong bagong firmware folder kasama ang trust.h. Hintayin ang Auto sync connected: automatic na ida-download ang names at kasalukuyang status. Hindi kailangang pindutin ang Sync via USB. Sundin ang VERIFICATION.txt para sa two-card, Wi-Fi outage at power-cycle tests. Tingnan ang README.md para sa offline time at storage limits.
 
 ## Backup, old local data, and account recovery
 
@@ -100,7 +100,7 @@ Kung nakalimutan ang teacher password, ang database owner lang ang dapat gumamit
 |---|---|
 | Cloud setup is incomplete | Check ang environment variable names/values; run schema.sql; redeploy after changing variables |
 | Server unavailable | Check kung paused ang Supabase, tama ang transaction-pooler URL/password, at reachable ang DB; tingnan ang Vercel Function logs |
-| SELF_SIGNED_CERT_IN_CHAIN / DATABASE_TLS_UNTRUSTED | I-deploy ang version 3.0.0 na may official Supabase CA; tingnan ang SUPABASE-TLS.md |
+| SELF_SIGNED_CERT_IN_CHAIN / DATABASE_TLS_UNTRUSTED | I-deploy ang version 3.1.0 na may official Supabase CA; tingnan ang SUPABASE-TLS.md |
 | CONFIG_DATABASE_CA_CERT | Alisin ang maling optional certificate value para gamitin ang bundled Supabase CA, saka redeploy |
 | DATABASE_AUTH_FAILED | Itama ang database password at pooler username sa DATABASE_URL, saka redeploy |
 | DATABASE_SCHEMA_MISSING | I-run ang buong supabase/schema.sql sa parehong project ng DATABASE_URL |
