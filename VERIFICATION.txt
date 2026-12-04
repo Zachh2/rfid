@@ -1,45 +1,28 @@
-PHONEKEEP 2.2.0 - VERIFICATION, December 3, 2026 (Asia/Manila)
+PHONEKEEP 3.0 VERIFICATION — 2026-12-04
 
-PASS: npm run build - JavaScript syntax and required source files.
-PASS: 27 automated tests against disposable PostgreSQL (PGlite).
-Coverage includes authentication, CSRF, device authentication, card UID validation,
-automatic registration, repeated and concurrent registration, atomic profile linking,
-registration replay after profile completion, surrender/return timestamps, cooldown,
-retry/reboot idempotency, rollback after failed persistence, archived students,
-scanner modes, immutable history, PH dates, exports/imports, migration repeatability,
-RLS and private database access, TLS verification and safe error diagnostics.
+Completed:
+- 32 backend tests passed with isolated PGlite PostgreSQL.
+- Teacher authentication, private schema, CSRF, duplicates, permanent history and migration checks passed.
+- Offline surrender/return across boot IDs, checksum rejection, sequence gaps, retry idempotency and unknown times passed.
+- Student registration response-loss retry and bulk linking of 100 queued handovers passed.
+- Headless Chrome: registration, interrupted save, form retention, no duplicate on retry, cleanup failure, surrender/return, reload, connection recovery, responsive UI passed with no JavaScript page errors.
+- Simulated USB serial protocol: sync, ACK, roster commands, JSON backup and repeated import passed. This was a protocol simulation, not a physical USB/card test.
+- Supabase additive upgrade applied. Existing 1 student, 20 events and 1 pending card were retained at verification time. RLS remains enabled on all 13 private tables.
+- Firmware compilation: a Wi-Fi-enabled build passed at 1,255,393 bytes before the final legacy-request compatibility changes. An offline-only build passed at 554,622 bytes before final message edits.
 
-PASS: Headless Chrome test using the actual frontend, API and disposable database:
-- Teacher setup and sign-in.
-- Simulated reader request appears automatically in New cards.
-- Add details opens with the correct UID already populated.
-- Saving details removes the pending card and creates the student.
-- Surrender appears automatically in the student table.
-- Return appears automatically while History is open, with both records retained.
-- Dashboard shows connection loss and recovers without refreshing the page.
-- Reload retains the authenticated teacher and saved student status.
-- Mobile navigation and New cards layout have no page overflow.
-- No uncaught browser page errors.
+Remaining validation:
+- Final Wi-Fi-enabled rebuild was blocked by the changed read-only sandbox; the requested elevated compile was declined when the user chose manual setup. Run Verify in Arduino IDE on this exact release before uploading.
+- Production website deployment, ESP32 upload, actual two-card scanning and power-cut tests have NOT been performed for this release.
 
-PASS: Arduino CLI compile for esp32:esp32:esp32.
-ESP32 core 4.0.0, MFRC522 1.4.12, hd44780 1.3.2, ArduinoJson 7.4.3.
-Program: 1,221,037 bytes (93% of default application partition).
-Static RAM: 53,200 bytes (16%).
-RC522 SS5/SCK18/MOSI23/MISO19/RST4; LCD SDA21/SCL22; green25/red26/buzzer27.
-HTTPS verification remains enabled. Firmware contains no source comments.
-Original sketch_nov28a.ino updated; its private config.h is preserved (20x4 LCD).
+Physical acceptance steps after deployment:
+1. Verify/upload using ESP32 core 4.0.0, MFRC522 1.4.12, hd44780 1.3.2 and ArduinoJson 7.4.3. Keep trust.h and config.h beside PhoneKeep.ino. Keep the existing 4 MB default partition and Erase All Flash Disabled.
+2. Confirm /api/health reports 3.0.0. Sync via USB once to seed names and existing states.
+3. Tap test card A, then different card B immediately. Both should save separately; B may replace A's 8-second LCD result.
+4. Hold A over the reader: it must not repeatedly toggle. Remove it, wait beyond its 10-second cooldown, and tap again to return.
+5. Disconnect reader Wi-Fi. Repeat A/B scans; the LCD must show Saved on device without waiting on the website.
+6. After a confirmed Surrender, remove the card and disconnect power. Restore power and tap again: the cached state must produce Unsurrender. If a card remains on the antenna during startup, remove it first.
+7. Reconnect Wi-Fi or run USB sync. Check that each saved event appears once and current states match the reader. Repeat sync: history must not duplicate.
+8. With no RTC/network clock, power-off scans must show Time not set, never a made-up date. Sync time is shown separately.
+9. For a new card, first tap saves Surrender locally; sync, add student details, sync the roster, then verify its name on the LCD.
 
-PASS: Supplied sketch device key accepted by the existing live heartbeat endpoint.
-PASS: Supabase upgrade applied to project aynsfkyqxayydlqkagsz using migration
-phonekeep_auto_register_cards. Query confirms pending_cards exists, RLS is enabled,
-and anon/authenticated cannot SELECT it. Existing application tables were preserved.
-Security advisors report informational no-policy notices for the private tables;
-this is intentional: only the authenticated server's database owner connection reads them.
-
-PENDING: Deploy the packaged 2.2.0 website through the existing GitHub/Vercel workflow.
-The database upgrade alone does not update the live website code.
-PENDING: Physical ESP32 upload and card/LCD/LED/buzzer checks. The user chose to
-perform hardware tests later. Compilation and simulated requests do not prove wiring.
-
-No real student handovers were created by automated verification. Tests use a
-disposable database. Private configuration and student records are excluded from ZIPs.
+Do not erase flash or upload a filesystem image to clear an error. Export data and inspect it. Flash is finite and the roster limit is 512 cards. The website needs internet; an offline reader cannot update it until Wi-Fi or USB transfer succeeds.

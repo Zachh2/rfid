@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createDatabase } from './lib/database.mjs';
+import { offlineService } from './lib/offline.mjs';
 import { configError, describeFailure } from './lib/errors.mjs';
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -58,11 +59,12 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
   const iso = () => new Date(now()).toISOString();
   const audit = async (actor, action, details) => (await db.prepare('INSERT INTO audit(happened_at,actor,action,details) VALUES(?,?,?,?)').run(iso(), actor, action, JSON.stringify(details)));
   const transaction = fn => db.transaction(fn);
+  const offline = offlineService(db, now);
   const teacherCount = async () => (await db.prepare('SELECT count(*) AS n FROM teachers').get()).n;
   async function emitEvent(student, state, source, actor, note, requestId) {
     const at = iso();
     const insert = (await db.prepare('INSERT INTO events(student_id,student_no,name,section,uid,slot,phone,state,previous_state,happened_at,source,actor,note,request_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)').run(student.id, student.student_no, student.name, student.section, student.uid, student.slot, student.phone, state, student.state, at, source, actor, note, requestId));
-    (await db.prepare('UPDATE students SET state=?,last_event_at=? WHERE id=?').run(state, at, student.id));
+    (await db.prepare('UPDATE students SET state=?,last_event_at=?,last_event_id=? WHERE id=?').run(state, at, insert.lastInsertRowid, student.id));
     return { event_id: Number(insert.lastInsertRowid), happened_at: at, state, student_name: student.name, slot: student.slot };
   }
   const json = (res, status, data, headers = {}) => { res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', ...headers }); res.end(JSON.stringify(data)); };
@@ -126,16 +128,25 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         if (req.headers['sec-fetch-site'] === 'cross-site') fail(403, 'Cross-site request blocked.');
       }
       if (route === '/api/health' && method === 'GET') {
-        await db.prepare('SELECT 1 FROM teachers LIMIT 1').get();
-        await db.prepare('SELECT 1 FROM students LIMIT 1').get();
-        await db.prepare('SELECT 1 FROM events LIMIT 1').get();
-        await db.prepare('SELECT 1 FROM pending_cards LIMIT 1').get();
-        return json(res, 200, { ok: true, app: 'phonekeep-cloud', version: '2.2.0', database: 'ready', auto_registration: true });
+        await db.prepare('SELECT (SELECT count(*) FROM teachers) AS n,(SELECT max(sequence) FROM offline_scans) AS offline_sequence').get();
+        return json(res, 200, { ok: true, app: 'phonekeep-cloud', version: '3.0.0', database: 'ready', auto_registration: true });
+      }
+      if (route === '/api/device/offline-sync' && method === 'POST') {
+        await deviceAuth(req);return json(res,200,await offline.sync(await body(req)));
+      }
+      if (route === '/api/device/roster' && method === 'GET') {
+        await deviceAuth(req);
+        const after=Math.max(0,Math.floor(Number(url.searchParams.get('after')))||0);
+        const device=textField(url.searchParams.get('device_id')||'reader','Device ID',40);
+        const rows=await db.prepare('SELECT id,uid,name,state,active FROM students WHERE id>? ORDER BY id LIMIT 17').all(after);
+        await db.prepare('INSERT INTO devices(id,last_seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen').run(device,iso());
+        const students=rows.slice(0,16).map(s=>({...s,active:!!s.active}));
+        return json(res,200,{ok:true,version:'3.0.0',mode:await getSetting('mode'),students,after:students.at(-1)?.id||0,more:rows.length>16});
       }
       if (route === '/api/device/heartbeat' && method === 'POST') {
         (await deviceAuth(req)); const b = await body(req); const device = textField(b.device_id, 'Device ID', 40);
         (await db.prepare('INSERT INTO devices(id,last_seen) VALUES(?,?) ON CONFLICT(id) DO UPDATE SET last_seen=excluded.last_seen').run(device, iso()));
-        return json(res, 200, { ok: true, mode: (await getSetting('mode')), server_time: iso(), version: '2.2.0', auto_registration: true });
+        return json(res, 200, { ok: true, mode: (await getSetting('mode')), server_time: iso(), version: '3.0.0', auto_registration: true });
       }
       if (route === '/api/device/scan' && method === 'POST') {
         (await deviceAuth(req)); const b = await body(req); const uid = uidField(b.uid); const device = textField(b.device_id, 'Device ID', 40);
@@ -218,26 +229,37 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
       if (route.startsWith('/api/')) {
         const s = (await getSession(req)); if (!s) fail(401, 'Please sign in as a teacher.');
         if (!['GET','HEAD'].includes(method) && !safeEqual(req.headers['x-csrf-token'], s.csrf)) fail(403, 'Session check failed. Reload and try again.');
+        if (route === '/api/offline/import' && method === 'POST') return json(res,200,await offline.sync(await body(req)));
         if (route === '/api/logout' && method === 'POST') {
           (await db.prepare('DELETE FROM sessions WHERE token_hash=?').run(s.token_hash));
           (await db.prepare('DELETE FROM enrollment WHERE session_hash=?').run(s.token_hash));
           res.setHeader('Set-Cookie', `phonekeep=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0${secureCookies ? '; Secure' : ''}`); return json(res, 200, { ok: true });
         }
         if (route === '/api/dashboard' && method === 'GET') {
-          const students = (await db.prepare('SELECT * FROM students ORDER BY lower(name),id').all());
-          const today = manilaDate(iso());
-          const todayEvents = (await db.prepare("SELECT state,count(*) n FROM events WHERE happened_at>=? AND happened_at<? GROUP BY state").all(new Date(today + 'T00:00:00+08:00').toISOString(), new Date(Date.parse(today + 'T00:00:00+08:00') + 86400000).toISOString()));
-          const devices = (await db.prepare('SELECT * FROM devices ORDER BY id').all()).map(d => ({ ...d, online: now() - Date.parse(d.last_seen) < 75000 }));
-          return json(res, 200, { students, pending_cards: await db.prepare('SELECT * FROM pending_cards ORDER BY last_seen DESC,uid').all(), sections: SECTIONS, mode: (await getSetting('mode')), today, today_events: todayEvents, devices, recent: (await db.prepare('SELECT * FROM events ORDER BY id DESC LIMIT 8').all()), server_time: iso() });
+          const today=manilaDate(iso());
+          const from=new Date(today+'T00:00:00+08:00').toISOString(),to=new Date(Date.parse(from)+86400000).toISOString();
+          const snapshot=await db.prepare(`SELECT
+            coalesce((SELECT json_agg(s ORDER BY lower(name),id) FROM students s),'[]'::json) AS students,
+            coalesce((SELECT json_agg(p ORDER BY last_seen DESC,uid) FROM pending_cards p),'[]'::json) AS pending_cards,
+            coalesce((SELECT json_agg(d ORDER BY id) FROM devices d),'[]'::json) AS devices,
+            coalesce((SELECT json_agg(e ORDER BY id DESC) FROM (SELECT * FROM events ORDER BY id DESC LIMIT 8) e),'[]'::json) AS recent,
+            coalesce((SELECT json_agg(t) FROM (SELECT state,count(*)::integer n FROM events WHERE happened_at>=? AND happened_at<? GROUP BY state) t),'[]'::json) AS today_events,
+            (SELECT value FROM settings WHERE key='mode') AS mode`).get(from,to);
+          snapshot.devices=snapshot.devices.map(d=>({...d,online:now()-Date.parse(d.last_seen)<75000}));
+          return json(res,200,{...snapshot,sections:SECTIONS,today,server_time:iso()});
         }
         if (route === '/api/students' && method === 'POST') {
           const b = await body(req); const st = studentFields(b);
+          const requestId=b.registration_id??null;
+          if(requestId!==null&&(typeof requestId!=='string'||! /^[a-f0-9-]{36}$/i.test(requestId)))fail(400,'Invalid registration request.');
           const row = (await transaction(async () => {
-            const r = (await db.prepare('INSERT INTO students(student_no,name,section,uid,slot,phone,created_at) VALUES(?,?,?,?,?,?,?)').run(st.student_no, st.name, st.section, st.uid, st.slot, st.phone, iso()));
+            if(requestId){const saved=await db.prepare('SELECT * FROM students WHERE registration_id=?').get(requestId);if(saved){if(Object.keys(st).some(k=>saved[k]!==st[k]))fail(409,'This retry contains different student details. Reopen the form.');return saved;}}
+            const r = (await db.prepare('INSERT INTO students(student_no,name,section,uid,slot,phone,created_at,registration_id) VALUES(?,?,?,?,?,?,?,?)').run(st.student_no, st.name, st.section, st.uid, st.slot, st.phone, iso(),requestId));
             await db.prepare('DELETE FROM pending_cards WHERE uid=?').run(st.uid);
-            (await audit(s.username, 'student_created', { id: Number(r.lastInsertRowid), ...st })); return r;
+            await offline.link(await db.prepare('SELECT * FROM students WHERE id=?').get(r.lastInsertRowid));
+            (await audit(s.username, 'student_created', { id: Number(r.lastInsertRowid), ...st })); return await db.prepare('SELECT * FROM students WHERE id=?').get(r.lastInsertRowid);
           }));
-          return json(res, 201, { ok: true, id: Number(row.lastInsertRowid) });
+          return json(res, 201, { ok: true, id: Number(row.id), student: row });
         }
         const studentMatch = /^\/api\/students\/(\d+)(?:\/(state|archive))?$/.exec(route);
         if (studentMatch && ['PUT','POST'].includes(method)) {
@@ -262,7 +284,8 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
               const fields = studentFields(b);
               (await db.prepare('UPDATE students SET student_no=?,name=?,section=?,uid=?,slot=?,phone=? WHERE id=?').run(fields.student_no, fields.name, fields.section, fields.uid, fields.slot, fields.phone, id));
               await db.prepare('DELETE FROM pending_cards WHERE uid=?').run(fields.uid);
-              (await audit(s.username, 'student_updated', { id, before: st, after: fields })); return { ok: true };
+              await offline.link(await db.prepare('SELECT * FROM students WHERE id=?').get(id));
+              (await audit(s.username, 'student_updated', { id, before: st, after: fields })); return { ok: true, student: await db.prepare('SELECT * FROM students WHERE id=?').get(id) };
             }
             fail(405, 'Method not allowed.');
           }));
@@ -272,7 +295,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         if (route === '/api/history.csv' && method === 'GET') {
           const rows = (await history(url, true)).rows;
           const lines = [['Record','Date & time (Asia/Manila)','Student ID','Student name','Grade','Section','RFID UID','Storage slot','Phone description','Status','Source','Actor / reader','Reason','UTC timestamp']];
-          for (const e of rows) lines.push([e.id, new Date(e.happened_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila', hour12: false }), e.student_no, e.name, 12, e.section, e.uid, e.slot, e.phone, e.state === 'surrender' ? 'Already surrendered' : 'Unsurrender', e.source, e.actor, e.note, e.happened_at]);
+          for (const e of rows) lines.push([e.id, e.happened_at ? new Date(e.happened_at).toLocaleString('en-PH', { timeZone: 'Asia/Manila', hour12: false }) : 'Time not set', e.student_no, e.name, 12, e.section, e.uid, e.slot, e.phone, e.state === 'surrender' ? 'Already surrendered' : 'Unsurrender', e.source, e.actor, e.note, e.happened_at]);
           res.writeHead(200, { 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="phonekeep-history-${manilaDate(iso())}.csv"` });
           return res.end('\uFEFF' + lines.map(line => line.map(csvCell).join(',')).join('\r\n'));
         }
@@ -308,7 +331,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         }
         if (route === '/api/backup' && method === 'GET') {
           const data = await transaction(async () => ({
-            format: 'phonekeep-records-v1', exported_at: iso(), timezone: 'Asia/Manila',
+            format: 'phonekeep-records-v1', offline_readers: await db.prepare('SELECT * FROM offline_readers ORDER BY instance_id').all(), offline_scans: await db.prepare('SELECT * FROM offline_scans ORDER BY id').all(), exported_at: iso(), timezone: 'Asia/Manila',
             students: await db.prepare('SELECT * FROM students ORDER BY id').all(),
             pending_cards: await db.prepare('SELECT * FROM pending_cards ORDER BY uid').all(),
             events: await db.prepare('SELECT * FROM events ORDER BY id').all(),
@@ -318,7 +341,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         }
         fail(404, 'API endpoint not found.');
       }
-      const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/style.css': ['style.css','text/css'], '/favicon.svg': ['favicon.svg','image/svg+xml'], '/school-logo.png': ['school-logo.png','image/png'] };
+      const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/offline-ui.js': ['offline-ui.js','text/javascript'], '/style.css': ['style.css','text/css'], '/favicon.svg': ['favicon.svg','image/svg+xml'], '/school-logo.png': ['school-logo.png','image/png'] };
       if (method === 'GET' && files[route]) {
         const [file, type] = files[route]; res.writeHead(200, { 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : '') }); return res.end(readFileSync(join(ROOT, 'public', file)));
       }

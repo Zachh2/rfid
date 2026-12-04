@@ -1,20 +1,14 @@
-PHONEKEEP 2.2.0 - CONNECTED WEBSITE + ESP32
+PHONEKEEP 3.0 — WEBSITE + OFFLINE ESP32
 
-For your existing website, open UPDATE-EXISTING.md first.
-Your Supabase database upgrade is already applied.
+1. Extract this ZIP.
+2. Upload everything INSIDE rfid-main to the GitHub repository root.
+3. Wait for Vercel Ready. /api/health must show version 3.0.0.
+4. Upload the new ESP32 sketch with trust.h and your existing private config.h.
+5. Do one Settings > Sync via USB to load existing student names and states.
+6. Test two cards and a power restart using VERIFICATION.txt.
 
-1. Upload the contents of rfid-main to your existing GitHub repository.
-2. Wait for Vercel Ready. /api/health must report version 2.2.0.
-3. Upload the updated sketch to your ESP32 with your existing private config.h.
-4. Tap a new card. Open New cards on the teacher website.
-5. Add student details once. Remove and tap again to surrender.
-6. Remove and wait at least 10 seconds before tapping to return.
-
-Green: surrender confirmed. Red: return confirmed.
-One beep: card detected; wait for the LCD result.
-Card registered: UID saved; student details are still needed.
-Not confirmed: keep the phone handover pending while the same scan retries.
-
-Do not replace existing keys or reset the database.
-Private configuration and student data are excluded from this ZIP.
-For a completely new installation, use DEPLOY-GUIDE.md instead.
+Supabase is already upgraded for your connected project.
+Do not erase ESP32 flash. Keep the same partition layout.
+Offline scans are saved on the reader. Website updates need Wi-Fi or later USB sync.
+Without RTC, offline scans after power loss may show Time not set.
+Read UPDATE-EXISTING.md for the exact steps.

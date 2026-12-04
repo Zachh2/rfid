@@ -1,13 +1,13 @@
 # I-deploy ang PhoneKeep sa Vercel + Supabase
 
-One-time setup lang ito. Pagkatapos ma-deploy, website link na ang bubuksan ng teacher; hindi kailangang mag-run ng server sa teacher's PC. Kailangan ng ESP32 ng 2.4 GHz Wi-Fi na may internet. Hindi kailangang pareho ang Wi-Fi ng teacher at ESP32.
+One-time setup lang ito. Pagkatapos ma-deploy, website link na ang bubuksan ng teacher; hindi kailangang mag-run ng server sa teacher's PC. Ang ESP32 ay offline-first: optional ang Wi-Fi para sa automatic sync. Puwede rin ang USB transfer sa teacher website.
 
 I-extract muna ang ZIP. Ang project root ay ang folder na may `package.json`, `vercel.json`, `public`, `api`, at `supabase`. Walang student records o tunay na passwords sa package. Hindi pa ito isang live hosted website hangga't hindi mo nai-connect ang sarili mong accounts.
 
 ## 1. Gumawa ng Supabase database
 
 1. Buksan ang [Supabase dashboard](https://supabase.com/dashboard) at gumawa ng account.
-2. Gumawa ng Free organization/project. Puwedeng project name: `calamba-phonekeep`. Pumili ng available region na malapit sa Pilipinas, halimbawa Singapore.
+2. Gumawa ng Free organization/project. Puwedeng project name: `calamba-phonekeep`. Pumili ng available region na malapit sa Pilipinas, Mumbai para tumugma sa bom1 na region ng release na ito. Para sa ibang existing database region, itugma ang vercel.json region bago i-deploy.
 3. Gumawa ng malakas na **database password** at itago ito. Iba ito sa password ng teacher sa website. Para mas madaling ilagay sa connection URL, puwedeng gumamit ng mahabang randomly generated password na letters/numbers lang.
 4. Hintaying maging ready ang project. Buksan ang **SQL Editor → New query**.
 5. Buksan ang `supabase/schema.sql` gamit ang Notepad, copy lahat, paste sa SQL Editor, at click **Run**. Dapat successful. Gumagawa ito ng private `phonekeep` schema; walang public student sign-up at walang public database policy.
@@ -20,7 +20,7 @@ Halimbawa lang ng format, hindi totoong credentials:
 postgresql://postgres.PROJECT_REF:URL_ENCODED_PASSWORD@YOUR_POOLER_HOST:6543/postgres
 ```
 
-Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kasama na sa version 2.1.0 ang official Supabase CA certificate kaya hindi kailangan ng dagdag na variable para sa karaniwang hosted Supabase connection. Kung nagbago ang certificate ng project, i-download ang bago sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa optional Vercel variable na `DATABASE_CA_CERT`. Nananatiling naka-enable ang certificate verification. Tingnan ang [certificate update](SUPABASE-TLS.md) at [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
+Gumagamit ang code ng encrypted, certificate-verified database connection at `prepare: false`, na kailangan sa transaction pooler. Kasama na sa version 3.0.0 ang official Supabase CA certificate kaya hindi kailangan ng dagdag na variable para sa karaniwang hosted Supabase connection. Kung nagbago ang certificate ng project, i-download ang bago sa Supabase **Database → Settings → SSL Configuration**, at ilagay ang buong PEM text sa optional Vercel variable na `DATABASE_CA_CERT`. Nananatiling naka-enable ang certificate verification. Tingnan ang [certificate update](SUPABASE-TLS.md) at [Supabase connection guide](https://supabase.com/docs/guides/database/connecting-to-postgres).
 
 ## 2. Gumawa ng dalawang private keys
 
@@ -72,7 +72,7 @@ Ang `DATABASE_URL`, `SETUP_TOKEN`, at `DEVICE_API_KEY` ay server environment var
 2. Ilagay ang `SETUP_TOKEN` sa **Setup key**, pangalan ng teacher, username, at password na may hindi bababa sa 10 characters. I-confirm ang password at submit.
 3. Pagkatapos nito, teacher sign-in na ang lalabas. Hindi na puwedeng gumawa ng pangalawang account sa public setup endpoint.
 4. Sa Settings, piliin ang scanner mode. Auto toggle ang default. Para teacher-controlled ang release, gamitin ang **Surrender only** habang may klase, pagkatapos **Return only** sa dismissal.
-5. Gamitin ang **Add student** para sa pangalan, student ID, section, card UID, phone description at storage slot. Puwedeng **Scan card** para kunin ang UID pagkatapos ma-upload ang ESP32 firmware. Sa registration mode, walang handover na nire-record.
+5. Gamitin ang **Add student** para sa pangalan, student ID, section, card UID, phone description at storage slot. I-tap ang bagong card, i-sync, at gamitin ang **New cards → Add details**. Ang unang offline tap ay may Surrender record na; ang paglagay ng pangalan ay nagli-link ng history.
 
 Teacher username/password ang gamit sa PhoneKeep; hindi ito ang Vercel login o Supabase login.
 
@@ -82,16 +82,9 @@ Sundin ang [HARDWARE.md](HARDWARE.md). Ang tamang sketch ay `firmware/PhoneKeep/
 
 Sa website → Settings → **Download config.h**. Ilagay ang file katabi ng `.ino`, palitan ang Wi-Fi name/password, pagkatapos Verify at Upload sa Arduino IDE. Huwag i-upload sa GitHub ang config na may tunay na keys/passwords.
 
-## 7. Subukan ang buong system
+## 7. Initial sync at physical test
 
-1. Hintayin ang “PhoneKeep ready”. Dapat online ang reader sa dashboard sa loob ng humigit-kumulang 30 seconds.
-2. Mag-register ng isang test student at card. Tapusin/isara ang registration mode.
-3. I-set sa Auto toggle. I-tap ang card: beep, pagkatapos **Surrender** sa LCD at green LED kapag saved. Lalabas ang **Already surrendered** sa website sa susunod na refresh, hanggang 10 seconds.
-4. Alisin ang card. Maghintay ng higit sa 10 seconds. I-tap ulit: beep, pagkatapos **Unsurrender** sa LCD at red LED kapag saved.
-5. Buksan ang History: dapat may dalawang magkahiwalay na timestamp, pangalan at section.
-6. Subukang i-hold ang card: dapat walang tuloy-tuloy na toggle. Subukang unknown card: red blink at Unknown student, walang handover.
-7. I-close ang browser at patayin ang teacher's PC kung hiwalay ang power ng ESP32. Dapat gumana pa rin ang ESP32 habang may internet. Buksan muli ang website at tingnan ang history.
-8. Kapag internet/server unavailable, walang dapat lumabas na success light habang hindi pa confirmed. Kapag may pending request, ibabalik ang original result sa retry at hindi dapat madoble ang history.
+Bago gamitin ang existing cards, gawin ang Settings → Sync via USB upang makuha ng ESP32 ang names at kasalukuyang status. Sundin ang VERIFICATION.txt para sa two-card, Wi-Fi outage at power-cycle tests. Tingnan ang README.md para sa offline time at storage limits.
 
 ## Backup, old local data, and account recovery
 
@@ -107,14 +100,14 @@ Kung nakalimutan ang teacher password, ang database owner lang ang dapat gumamit
 |---|---|
 | Cloud setup is incomplete | Check ang environment variable names/values; run schema.sql; redeploy after changing variables |
 | Server unavailable | Check kung paused ang Supabase, tama ang transaction-pooler URL/password, at reachable ang DB; tingnan ang Vercel Function logs |
-| SELF_SIGNED_CERT_IN_CHAIN / DATABASE_TLS_UNTRUSTED | I-deploy ang version 2.1.0 na may official Supabase CA; tingnan ang SUPABASE-TLS.md |
+| SELF_SIGNED_CERT_IN_CHAIN / DATABASE_TLS_UNTRUSTED | I-deploy ang version 3.0.0 na may official Supabase CA; tingnan ang SUPABASE-TLS.md |
 | CONFIG_DATABASE_CA_CERT | Alisin ang maling optional certificate value para gamitin ang bundled Supabase CA, saka redeploy |
 | DATABASE_AUTH_FAILED | Itama ang database password at pooler username sa DATABASE_URL, saka redeploy |
 | DATABASE_SCHEMA_MISSING | I-run ang buong supabase/schema.sql sa parehong project ng DATABASE_URL |
 | Incorrect username/password | Teacher account credentials ang gamitin, hindi Supabase/Vercel login |
 | Too many attempts | Maghintay ng 15 minutes; persistent ang login throttle |
 | Cross-origin request blocked | Itama ang `APP_ORIGIN` sa eksaktong production domain, redeploy, at doon buksan ang site |
-| LCD Syncing time | Kailangan ng internet/NTP access; subukang Wi-Fi hotspot na walang captive portal |
+| LCD Time not set | Scans still save; Wi-Fi/NTP or USB can set the clock for the current power session |
 | LCD Wrong device key | Dapat magkapareho ang `DEVICE_API_KEY` sa Vercel at config.h; redeploy/re-upload pagkatapos palitan |
 | LCD Request rejected / Vercel login page | Gamitin ang production domain; alisin ang production Vercel login challenge para ma-access ng device |
 | LCD RFID not found | Check 3.3V, common ground, SPI wires, at RST GPIO 4 |

@@ -27,42 +27,28 @@ The RC522 runs at 3.3V. ESP32 GPIOs are 3.3V signals. Many 5V LCD backpacks pull
 
 For a two-wire active buzzer whose current or voltage rating is unsuitable for GPIO, use an NPN driver: GPIO 27 → about 1 kΩ → transistor base, emitter → GND, collector → buzzer negative, buzzer positive → its rated supply. Add a flyback diode for an inductive buzzer, cathode at supply positive. A three-pin module can use GPIO 27 as its signal only if it accepts 3.3V logic. Set `BUZZER_ACTIVE_HIGH` to `0` for an active-low module; the normal transistor circuit uses `1`.
 
-Deploy website version 2.2.0 before uploading this firmware. See UPDATE-EXISTING.md for the existing installation.
+## Upload
 
-## Arduino IDE
+Deploy website 3.0.0 first. Install esp32 by Espressif Systems 4.0.0, MFRC522 1.4.12, hd44780 by Bill Perry 1.3.2, and ArduinoJson 7.4.3 in Arduino IDE. LittleFS, WiFi, HTTPClient, NetworkClientSecure, SPI, Wire and Preferences come with the ESP32 core.
 
-1. Install Arduino IDE and add the Espressif board URL in Preferences → Additional boards manager URLs:
+Open firmware/PhoneKeep/PhoneKeep.ino. Keep trust.h next to the sketch. Download config.h from teacher Settings or reuse your original private config.h. The ZIP contains placeholders only. Configure optional Wi-Fi, production SERVER_URL, and matching DEVICE_API_KEY. Empty WIFI_SSID disables network use; scans and USB sync still work.
 
-   `https://espressif.github.io/arduino-esp32/package_esp32_index.json`
+Select ESP32 Dev Module, the correct COM port, and the existing default 4 MB partition. Leave Erase All Flash Disabled. Verify, then Upload. If connecting stalls, hold BOOT while it connects. Close Serial Monitor before browser USB sync. Serial speed is 115200. Never upload a filesystem image onto saved records.
 
-2. Boards Manager → install **esp32 by Espressif Systems, version 4.0.0**. The sketch uses `useBuiltinCACertBundle()`, available in the verified core version. Older cores may not compile this API.
-3. Library Manager → install **MFRC522 1.4.12**, **hd44780 by Bill Perry 1.3.2**, and **ArduinoJson 7.4.3**. WiFi, HTTPClient, NetworkClientSecure, SPI, Wire and Preferences come with the ESP32 board package.
-4. Open `firmware/PhoneKeep/PhoneKeep.ino`. Use **ESP32 Dev Module** for a classic ESP32-WROOM board, then select its USB COM port. Use a data-capable USB cable.
-5. After deploying the website, sign in → Settings → Download config.h. Save it inside `firmware/PhoneKeep/`, beside the `.ino` file.
-6. Edit only your Wi-Fi name/password and reader identifier as needed. `SERVER_URL` must be the production `https://…vercel.app` address, without a trailing slash. The device key must match the Vercel `DEVICE_API_KEY` value. The downloaded configuration uses 20 columns, 4 rows, and an active-high buzzer.
-7. Click Verify, then Upload. If connection stalls, hold BOOT when Arduino IDE starts connecting, then release after uploading starts. Serial Monitor speed: 115200.
+Do Settings → Sync via USB once before using existing registered cards, to seed the cached roster and current status. The sketch uses only the supplied 20×4 LCD and pins listed above. No DS3231 is assumed.
 
-The integrated source is also saved to your original sketch_nov28a.ino folder. Both `PhoneKeep.ino` and the configuration files are provided without `//` or `/* */` comments. The `//` inside `https://` is part of the URL and must remain.
+## LCD and signals
 
-## Signals and daily use
+Standby: Please surrender / your phone and / goodluck to your / study!
 
-| Signal | Meaning |
-|---|---|
-| One short beep on a new card read | The reader detected the tap; wait for the LCD result |
-| Green, about 3.5 seconds | Surrender saved successfully |
-| Red, about 3.5 seconds | Return / Unsurrender saved successfully |
-| Red blinks three times | Ignored/rejected scan or a save that is not yet confirmed; read the LCD |
-| No LED + “Card registered” | New UID saved under New cards; complete student details before handovers |
-| No LED + “Card captured” | Registration mode captured the card; no phone handover was recorded |
-| “Already recorded” | Tap occurred inside the 10-second cooldown; status was not changed |
-| “Not confirmed / Retrying...” | Keep the phone handover pending until the server confirms |
+A saved tap displays name (or UID), SURRENDER / UNSURRENDER, Saved on device, and time / Time not set. It stays for 8 seconds, and the next different student can replace it immediately. Green indicates saved Surrender, red indicates saved Unsurrender; an error also lights red with an explanatory LCD message. LEDs last 2 seconds. Short success beep: 70 ms. Rejected tap beep: 180 ms. A held card does not repeatedly beep or toggle; the same card has a 10-second cooldown.
 
-These LEDs describe the last scan, not the status of all phones. They normally turn off after the result display. A card held over the reader does not continuously beep or toggle. Remove it fully before tapping again. When Wi-Fi is disconnected, time is not synchronized, or another save is pending, the reader is not ready to accept a new scan.
+Records are verified and committed to flash before success is displayed. Wi-Fi work runs in another task. The device does not require a website response before accepting the next student's card. If storage is full or fails, no new handover is accepted; export data and inspect the device rather than erasing flash.
 
-Use **Surrender only** while class is in progress and switch to **Return only** at dismissal if you want the teacher to control release. **Auto toggle** alternates automatically and does not know the class timetable.
+Offline mode remembers its last downloaded teacher mode and archive flags. Download a changed mode before relying on it. Names are limited to the LCD's 20 characters and printable display characters; full names remain on the website.
 
-The LCD uses row 1 for Surrender/Unsurrender, row 2 for the student's name, row 3 for storage slot, and row 4 for the saved date/time in the Philippines. Other messages use fewer rows. Names and slots are shortened to the screen width; the website retains the full text.
+If the display says Old scan pending, let the previous v2 request finish over its configured Wi-Fi. If it says Old reader mismatch, restore the old server/device configuration first. That pending request is deliberately preserved.
 
-Before changing the server URL or reader ID, resolve any pending scan. Its NVS record is tied to that server and reader. A mismatch deliberately stops processing rather than sending an old handover to a different database. If a mismatch occurs, restore the old configuration, resolve the pending scan, then reflash the new configuration.
+No firmware comments were added. The slashes inside https:// are part of the URL.
 
-Official references: [Espressif board installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html), [NetworkClientSecure](https://github.com/espressif/arduino-esp32/tree/master/libraries/NetworkClientSecure), [MFRC522](https://github.com/miguelbalboa/rfid), [hd44780](https://github.com/duinoWitchery/hd44780).
+References: [Espressif installation](https://docs.espressif.com/projects/arduino-esp32/en/latest/installing.html), [LittleFS implementation](https://github.com/espressif/arduino-esp32/tree/master/libraries/LittleFS), [ISRG Root X1](https://letsencrypt.org/certs/isrgrootx1.pem), [MFRC522](https://github.com/miguelbalboa/rfid), [hd44780](https://github.com/duinoWitchery/hd44780).

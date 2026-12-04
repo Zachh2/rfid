@@ -1,7 +1,6 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 #include <NetworkClientSecure.h>
-#include <time.h>
 #include <SPI.h>
 #include <Wire.h>
 #include <MFRC522.h>
@@ -9,698 +8,227 @@
 #include <hd44780ioClass/hd44780_I2Cexp.h>
 #include <ArduinoJson.h>
 #include <Preferences.h>
-#include <esp_system.h>
+#include <LittleFS.h>
+#include <esp_timer.h>
+#include <sys/time.h>
+#include "trust.h"
 #if __has_include("config.h")
 #include "config.h"
 #else
 #include "config.example.h"
 #endif
-constexpr uint8_t SS_PIN = 5;
-constexpr uint8_t RST_PIN = 4;
-constexpr uint8_t SCK_PIN = 18;
-constexpr uint8_t MISO_PIN = 19;
-constexpr uint8_t MOSI_PIN = 23;
-constexpr uint8_t LCD_SDA = 21;
-constexpr uint8_t LCD_SCL = 22;
-constexpr uint8_t GREEN_LED_PIN = 25;
-constexpr uint8_t RED_LED_PIN = 26;
-constexpr uint8_t BUZZER_PIN = 27;
-constexpr unsigned long RETRY_MS = 10000;
-constexpr unsigned long HEARTBEAT_MS = 30000;
-constexpr unsigned long WIFI_RETRY_MS = 30000;
-constexpr unsigned long CARD_POLL_MS = 120;
-constexpr unsigned long CARD_RELEASE_POLLS = 4;
-MFRC522 rfid(SS_PIN, RST_PIN);
-hd44780_I2Cexp lcd;
-Preferences prefs;
-bool lcdReady = false;
-bool storageReady = false;
-bool readerReady = false;
-bool cardHeld = false;
-bool serverOnline = false;
-bool wifiWasConnected = false;
-bool pendingBlocked = false;
-bool pendingAlerted = false;
-uint8_t absentCount = 0;
-String pendingUID = "";
-String pendingID = "";
-String lastLine1 = "";
-String lastLine2 = "";
-String lastLine3 = "";
-String lastLine4 = "";
-unsigned long lastRetry = 0;
-unsigned long lastHeartbeat = 0;
-unsigned long lastWiFiAttempt = 0;
-unsigned long displayUntil = 0;
-unsigned long lastPresence = 0;
-unsigned long ledUntil = 0;
-void showLines(
-  String first,
-  String second,
-  unsigned long keepMs = 0,
-  String third = "",
-  String fourth = ""
-) {
-  if (
-    first != lastLine1 ||
-    second != lastLine2 ||
-    third != lastLine3 ||
-    fourth != lastLine4
-  ) {
-    Serial.println(
-      first + " | " + second
-    );
-    if (lcdReady) {
-      lcd.clear();
-      lcd.setCursor(0, 0);
-      lcd.print(first.substring(0, LCD_COLS));
-      lcd.setCursor(0, 1);
-      lcd.print(second.substring(0, LCD_COLS));
-      if (LCD_ROWS > 2) {
-        lcd.setCursor(0, 2);
-        lcd.print(third.substring(0, LCD_COLS));
-      }
-      if (LCD_ROWS > 3) {
-        lcd.setCursor(0, 3);
-        lcd.print(fourth.substring(0, LCD_COLS));
-      }
-    }
-    lastLine1 = first;
-    lastLine2 = second;
-    lastLine3 = third;
-    lastLine4 = fourth;
-  }
-  displayUntil = keepMs
-    ? millis() + keepMs
-    : 0;
+
+constexpr uint32_t MAGIC=0x504b4f33;
+constexpr size_t MAX_CARDS=512;
+constexpr uint32_t HOLD_MS=8000, COOLDOWN_MS=10000;
+struct __attribute__((packed)) Frame {
+  uint32_t magic; uint16_t version,bytes; uint32_t sequence,boot;
+  uint64_t uptime,timestamp; uint8_t length,uid[10],state,previous,reserved[15]; uint32_t crc;
+};
+static_assert(sizeof(Frame)==64,"Record layout");
+struct Card {
+  char uid[21]={0},name[21]={0}; uint8_t state=2; bool active=true;
+  uint32_t lastSequence=0,snapshot=0; uint64_t lastTap=0;
+};
+struct Job { uint8_t type; uint32_t base,after; char payload[1800]; };
+struct Reply { uint8_t type; int status; uint32_t base; char payload[6000]; };
+Card cards[MAX_CARDS]; size_t cardCount=0;
+MFRC522 rfid(5,4); hd44780_I2Cexp lcd; Preferences prefs;
+QueueHandle_t jobs,replies; Job job; Reply reply;
+String legacyPayload,legacyUID,legacyID; bool legacyPending=false;
+String instanceId,deviceId,serverUrl,mode="toggle",heldUid,serialLine;
+String lastLines[4];
+uint32_t lastSequence=0,ackSequence=0,bootId=0,rosterAfter=0;
+uint64_t displayUntil=0,ledUntil=0,beepUntil=0,nextPoll=0,absentSince=0,nextNetwork=0,nextRoster=0;
+bool lcdOK=false,storeOK=false,readerOK=false,bootGuard=true,netBusy=false,networkEnabled=false,profileDirty=false;
+Frame block[64];
+
+uint64_t uptimeMs(){return esp_timer_get_time()/1000ULL;}
+uint32_t checksum(const uint8_t *p,size_t size){uint32_t c=0xffffffff;for(size_t i=0;i<size;i++){c^=p[i];for(int j=0;j<8;j++)c=(c>>1)^((c&1)?0xedb88320:0);}return c^0xffffffff;}
+bool validFrame(const Frame &f){return f.magic==MAGIC&&f.version==1&&f.bytes==64&&f.sequence&&f.boot&&(f.length==4||f.length==7||f.length==10)&&(f.state==1||f.state==2)&&f.previous==3-f.state&&f.crc==checksum((const uint8_t*)&f,60);}
+String uidText(const uint8_t *bytes,uint8_t len){String s;for(uint8_t i=0;i<len;i++){if(bytes[i]<16)s+='0';s+=String(bytes[i],HEX);}s.toUpperCase();return s;}
+Card *cardFor(const String &uid,bool create){for(size_t i=0;i<cardCount;i++)if(uid==cards[i].uid)return &cards[i];if(!create||cardCount>=MAX_CARDS)return nullptr;Card *c=&cards[cardCount++];uid.toCharArray(c->uid,21);return c;}
+void lcdLines(String a,String b,String c="",String d="",uint32_t hold=0){
+  String lines[4]={a,b,c,d};
+  for(int row=0;row<4;row++){lines[row]=lines[row].substring(0,20);if(lastLines[row]!=lines[row]){lastLines[row]=lines[row];if(lcdOK){lcd.setCursor(0,row);lcd.print(lines[row]);for(size_t n=lines[row].length();n<20;n++)lcd.print(' ');}}}
+  displayUntil=hold?uptimeMs()+hold:0;
 }
-void indicators(
-  bool green,
-  bool red,
-  unsigned long duration = 3500
-) {
-  digitalWrite(
-    GREEN_LED_PIN,
-    green ? HIGH : LOW
-  );
-  digitalWrite(
-    RED_LED_PIN,
-    red ? HIGH : LOW
-  );
-  ledUntil = duration
-    ? millis() + duration
-    : 0;
+void standby(){lcdLines("Please surrender","your phone and","goodluck to your","study!");}
+void signalResult(bool success,uint8_t state){digitalWrite(25,success&&state==1);digitalWrite(26,!success||state==2);ledUntil=uptimeMs()+2000;digitalWrite(27,BUZZER_ACTIVE_HIGH?HIGH:LOW);beepUntil=uptimeMs()+(success?70:180);}
+void serialJSON(JsonDocument &d){Serial.print("PK:");serializeJson(d,Serial);Serial.println();}
+void storageError(String detail){storeOK=false;lcdLines("Storage needs help",detail,"Save unconfirmed","Export via USB");signalResult(false,0);}
+String pathFor(uint32_t seq){char p[40];snprintf(p,sizeof(p),"/events/%08lu.bin",(unsigned long)((seq-1)/64));return String(p);}
+size_t readBlock(const String &path,Frame *out){File f=LittleFS.open(path,"r");if(!f)return 0;size_t n=f.size();if(!n||n>4096||n%64){f.close();return 0;}bool ok=f.read((uint8_t*)out,n)==n;f.close();if(!ok)return 0;for(size_t i=0;i<n/64;i++)if(!validFrame(out[i])||(i&&out[i].sequence!=out[i-1].sequence+1))return 0;return n/64;}
+bool getFrame(uint32_t seq,Frame &out){if(!seq||seq>lastSequence)return false;File f=LittleFS.open(pathFor(seq),"r");if(!f||!f.seek(((seq-1)%64)*64)){f.close();return false;}bool ok=f.read((uint8_t*)&out,64)==64;f.close();return ok&&validFrame(out)&&out.sequence==seq;}
+String frameHex(const Frame &f){String s;s.reserve(128);const uint8_t *p=(const uint8_t*)&f;for(int i=0;i<64;i++){if(p[i]<16)s+='0';s+=String(p[i],HEX);}return s;}
+bool saveProfiles(){
+  JsonDocument d;d["mode"]=mode;JsonArray rows=d["cards"].to<JsonArray>();
+  for(size_t i=0;i<cardCount;i++){Card &c=cards[i];if(!c.name[0]&&!c.snapshot)continue;JsonObject r=rows.add<JsonObject>();r["uid"]=c.uid;r["name"]=c.name;r["active"]=c.active;r["state"]=c.state;r["snapshot"]=c.snapshot;}
+  File f=LittleFS.open("/profiles.tmp","w");if(!f)return false;size_t expected=measureJson(d),written=serializeJson(d,f);f.flush();f.close();if(written!=expected)return false;
+  f=LittleFS.open("/profiles.tmp","r");JsonDocument check;bool ok=f&&!deserializeJson(check,f);f.close();if(!ok)return false;
+  if(!LittleFS.rename("/profiles.tmp","/profiles.json"))return false;profileDirty=false;return true;
 }
-void scanBeep() {
-  digitalWrite(
-    BUZZER_PIN,
-    BUZZER_ACTIVE_HIGH ? HIGH : LOW
-  );
-  delay(80);
-  digitalWrite(
-    BUZZER_PIN,
-    BUZZER_ACTIVE_HIGH ? LOW : HIGH
-  );
-}
-void rejectedFlash() {
-  for (uint8_t i = 0; i < 3; i++) {
-    indicators(false, true, 0);
-    delay(100);
-    indicators(false, false, 0);
-    delay(100);
-  }
-}
-String requestID() {
-  char out[33];
-  snprintf(
-    out,
-    sizeof(out),
-    "%08lx%08lx%08lx%08lx",
-    (unsigned long)esp_random(),
-    (unsigned long)esp_random(),
-    (unsigned long)esp_random(),
-    (unsigned long)esp_random()
-  );
-  return String(out);
-}
-int postJSON(
-  const char *path,
-  const String &body,
-  String &response
-) {
-  response = "";
-  if (WiFi.status() != WL_CONNECTED) {
-    Serial.println("[NET] WiFi disconnected");
-    return -1;
-  }
-  if (time(nullptr) < 1735689600) {
-    Serial.println("[NET] NTP time not synchronized");
-    return -2;
-  }
-  String baseURL = String(SERVER_URL);
-  String endpoint = String(path);
-  baseURL.trim();
-  while (baseURL.endsWith("/")) {
-    baseURL.remove(baseURL.length() - 1);
-  }
-  if (!endpoint.startsWith("/")) {
-    endpoint = "/" + endpoint;
-  }
-  String url = baseURL + endpoint;
-  if (!baseURL.startsWith("https://")) {
-    Serial.println("[NET] HTTPS required");
-    return -2;
-  }
-  NetworkClientSecure client;
-  client.useBuiltinCACertBundle();
-  HTTPClient http;
-  Serial.println();
-  Serial.println("========== PHONEKEEP HTTP ==========");
-  Serial.println("POST: " + url);
-  Serial.print("WiFi RSSI: ");
-  Serial.print(WiFi.RSSI());
-  Serial.println(" dBm");
-  Serial.println("Device: " + String(DEVICE_ID));
-  if (!http.begin(client, url)) {
-    Serial.println("[HTTP] Begin failed");
-    return -3;
-  }
-  http.setConnectTimeout(15000);
-  http.setTimeout(20000);
-  http.setFollowRedirects(
-    HTTPC_DISABLE_FOLLOW_REDIRECTS
-  );
-  const char *headers[] = {
-    "Location"
-  };
-  http.collectHeaders(headers, 1);
-  http.addHeader(
-    "Content-Type",
-    "application/json"
-  );
-  http.addHeader(
-    "Accept",
-    "application/json"
-  );
-  http.addHeader(
-    "X-Device-Key",
-    DEVICE_API_KEY
-  );
-  const int status = http.POST(body);
-  Serial.printf(
-    "[HTTP] Status: %d\n",
-    status
-  );
-  if (status > 0) {
-    if (http.getSize() > 4096) { http.end(); return -4; }
-    response = http.getString();
-    Serial.println("[HTTP] Response:");
-    Serial.printf("[HTTP] Response bytes: %u\n", response.length());
-    if (status >= 300 && status < 400) {
-      Serial.println("[HTTP] Redirect:");
-      Serial.println(
-        http.header("Location")
-      );
-    }
-  } else {
-    Serial.print("[HTTP] Error: ");
-    Serial.println(
-      http.errorToString(status)
-    );
-  }
-  http.end();
-  Serial.println("====================================");
-  return status;
-}
-bool clearPendingScan() {
-  if (prefs.isKey("pending") && !prefs.remove("pending")) {
-    storageReady = false;
-    return false;
-  }
-  pendingUID = "";
-  pendingID = "";
-  pendingBlocked = false;
-  pendingAlerted = false;
-  lastRetry = millis();
+bool loadProfiles(){
+  if(!LittleFS.exists("/profiles.json"))return true;
+  File f=LittleFS.open("/profiles.json","r");JsonDocument d;bool ok=f&&!deserializeJson(d,f);f.close();if(!ok)return false;
+  mode=d["mode"]|"toggle";
+  for(JsonObject r:d["cards"].as<JsonArray>()){String uid=r["uid"]|"";Card *c=cardFor(uid,true);if(!c)return false;strlcpy(c->name,r["name"]|"",21);c->active=r["active"]|true;c->state=r["state"]|2;c->snapshot=r["snapshot"]|0;}
   return true;
 }
-
-bool savePending(const String &uid) {
-  JsonDocument doc;
-  String id = requestID();
-  doc["uid"] = uid;
-  doc["request_id"] = id;
-  doc["server"] = SERVER_URL;
-  doc["device"] = DEVICE_ID;
-  String saved;
-  serializeJson(doc, saved);
-  if (
-    prefs.putString("pending", saved)
-    != saved.length()
-  ) {
-    Serial.println("[STORAGE] Save failed");
-    return false;
+bool restoreJournal(){
+  if(!prefs.begin("pk-offline",false))return false;
+  uint8_t initialized=prefs.getUChar("fs",0);
+  if(!LittleFS.begin(false)){
+    if(initialized)return false;
+    if(prefs.putUChar("fs",1)!=1||!LittleFS.format()||!LittleFS.begin(false))return false;
   }
-  pendingUID = uid;
-  pendingID = id;
-  pendingBlocked = false;
-  pendingAlerted = false;
-  lastRetry = 0;
-  Serial.println("[STORAGE] Scan saved");
+  if(prefs.putUChar("fs",2)!=1)return false;
+  instanceId=prefs.getString("instance","");
+  if(instanceId.isEmpty()){char id[17];snprintf(id,sizeof(id),"%08lx%08lx",(unsigned long)esp_random(),(unsigned long)esp_random());instanceId=id;if(prefs.putString("instance",instanceId)!=16)return false;}
+  bootId=prefs.getUInt("boot",0)+1;if(!bootId||prefs.putUInt("boot",bootId)!=4)return false;
+  ackSequence=prefs.getUInt("ack",0);
+  if(!LittleFS.exists("/events")&&!LittleFS.mkdir("/events"))return false;
+  if(LittleFS.exists("/pending.tmp")){
+    size_t n=readBlock("/pending.tmp",block);
+    if(n&&((block[0].sequence-1)%64==0)){
+      String target=pathFor(block[0].sequence);Frame old[64];size_t oldCount=LittleFS.exists(target)?readBlock(target,old):0;
+      if(LittleFS.exists(target)&&!oldCount)return false;
+      if(oldCount+1!=n||memcmp(old,block,oldCount*64)!=0)return false;
+      if(!LittleFS.rename("/pending.tmp",target))return false;
+    }else if(!LittleFS.remove("/pending.tmp"))return false;
+  }
+  if(!loadProfiles())return false;
+  File dir=LittleFS.open("/events");File f=dir.openNextFile();uint32_t maximum=0;size_t fileCount=0;
+  while(f){String path=f.path();f.close();size_t n=readBlock(path,block);if(!n||(block[0].sequence-1)%64||path!=pathFor(block[0].sequence))return false;maximum=max(maximum,block[n-1].sequence);fileCount++;f=dir.openNextFile();}
+  dir.close();if(fileCount!=(maximum+63)/64)return false;
+  for(uint32_t first=1;first<=maximum;first+=64){size_t n=readBlock(pathFor(first),block);if(!n||block[0].sequence!=first||n!=min((uint32_t)64,maximum-first+1))return false;
+    for(size_t j=0;j<n;j++){Frame &e=block[j];Card *c=cardFor(uidText(e.uid,e.length),true);if(!c)return false;if(e.sequence>c->snapshot)c->state=e.state;c->lastSequence=e.sequence;}
+    yield();
+  }
+  lastSequence=maximum;if(ackSequence>lastSequence)return false;
+  for(size_t i=0;i<cardCount;i++)if(cards[i].snapshot>lastSequence)return false;
   return true;
 }
-void sendPending() {
-  if (pendingID.isEmpty() || pendingBlocked || WiFi.status() != WL_CONNECTED) return;
-  showLines("Checking record", "Please wait...");
-  JsonDocument request;
-  request["device_id"] = DEVICE_ID;
-  request["uid"] = pendingUID;
-  request["request_id"] = pendingID;
-  String payload, response;
-  serializeJson(request, payload);
-  const int status = postJSON("/api/device/scan", payload, response);
-  lastRetry = millis();
-  if (status != 200) {
-    serverOnline = false;
-    if (!pendingAlerted) { rejectedFlash(); pendingAlerted = true; }
-    if (status == 400 || status == 409 || status == 413 || status == 415) {
-      pendingBlocked = true;
-      showLines("Scan needs review", "See teacher", 0, "Record kept safely", "Check Serial Monitor");
-    } else {
-      String problem = status == 401 || status == 403 ? "Check device key" :
-        status >= 300 && status < 400 ? "Use production URL" : "Check server / WiFi";
-      showLines("Not confirmed", problem, 0, "Keep phone pending", "Retrying same scan");
-    }
-    return;
-  }
-  JsonDocument reply;
-  if (deserializeJson(reply, response) || !reply["ok"].is<bool>() ||
-      !reply["outcome"].is<const char *>() || !reply["line1"].is<const char *>() ||
-      !reply["line2"].is<const char *>() || reply["request_id"] != pendingID || reply["uid"] != pendingUID) {
-    serverOnline = false;
-    showLines("Not confirmed", "Update website 2.2", 0, "Record kept safely", "Retrying same scan");
-    return;
-  }
-  const String outcome = reply["outcome"].as<String>();
-  const bool recorded = outcome == "recorded";
-  const bool registered = outcome == "registration_pending" || outcome == "enrollment";
-  const bool rejected = outcome == "enrollment_busy" || outcome == "unknown" || outcome == "duplicate" || outcome == "mode_locked";
-  if ((!recorded && !registered && !rejected) || reply["ok"].as<bool>() != (recorded || registered) ||
-      (recorded && ((reply["state"] != "surrender" && reply["state"] != "unsurrender") ||
-      !reply["event_id"].is<int>() || reply["event_id"].as<int>() <= 0 || !reply["happened_at"].is<const char *>()))) {
-    showLines("Not confirmed", "Invalid server reply", 0, "Record kept safely", "Retrying same scan");
-    return;
-  }
-  if (!clearPendingScan()) { rejectedFlash(); showLines("Storage error", "See teacher"); return; }
-  serverOnline = true;
-  lastHeartbeat = millis();
-  Serial.println("[SCAN] Confirmed: " + outcome);
-  if (recorded) {
-    const bool surrendered = reply["state"] == "surrender";
-    indicators(surrendered, !surrendered);
-  } else if (rejected) rejectedFlash();
-  else indicators(false, false, 0);
-  showLines(reply["line1"].as<String>(), reply["line2"].as<String>(), 5000,
-    reply["line3"] | "", reply["line4"] | "");
+bool appendFrame(Frame &f){
+  if(LittleFS.totalBytes()-LittleFS.usedBytes()<16384)return false;
+  uint32_t index=(f.sequence-1)%64;size_t n=0;String target=pathFor(f.sequence);
+  if(index){n=readBlock(target,block);if(n!=index||block[n-1].sequence+1!=f.sequence)return false;}
+  else if(LittleFS.exists(target))return false;
+  block[n]=f;File temp=LittleFS.open("/pending.tmp","w");if(!temp)return false;
+  size_t written=temp.write((const uint8_t*)block,(n+1)*64);temp.flush();temp.close();if(written!=(n+1)*64)return false;
+  size_t verified=readBlock("/pending.tmp",block);if(verified!=n+1||memcmp(&block[n],&f,64))return false;
+  if(!LittleFS.rename("/pending.tmp",target))return false;lastSequence=f.sequence;return true;
 }
-
-void heartbeat() {
-  JsonDocument request;
-  request["device_id"] = DEVICE_ID;
-  String payload;
-  String response;
-  serializeJson(request, payload);
-  Serial.println(
-    "[HEARTBEAT] Checking server..."
-  );
-  const int status = postJSON(
-    "/api/device/heartbeat",
-    payload,
-    response
-  );
-  JsonDocument reply;
-  DeserializationError error =
-    deserializeJson(reply, response);
-  const bool accepted =
-    status == 200 &&
-    !error &&
-    reply["ok"] == true;
-  serverOnline = accepted;
-  lastHeartbeat = millis();
-  if (accepted) {
-    Serial.println(
-      "[HEARTBEAT] SERVER ONLINE"
-    );
-  } else {
-    Serial.println(
-      "[HEARTBEAT] SERVER OFFLINE"
-    );
-    if (status == 401 || status == 403) {
-      Serial.println(
-        "[HEARTBEAT] Authentication rejected"
-      );
-    } else if (status == 404) {
-      Serial.println(
-        "[HEARTBEAT] Heartbeat route not found"
-      );
-    } else if (status == 405) {
-      Serial.println(
-        "[HEARTBEAT] POST method not allowed"
-      );
-    } else if (status >= 500) {
-      Serial.println(
-        "[HEARTBEAT] Backend error"
-      );
-    } else if (error && status > 0) {
-      Serial.println(
-        "[HEARTBEAT] Invalid JSON response"
-      );
-      Serial.println(
-        error.c_str()
-      );
+void acceptCard(const String &uid,const uint8_t *bytes,uint8_t len){
+  if(!storeOK){storageError("Not ready");return;}
+  if(legacyPending){lcdLines("Old scan pending","Connect Wi-Fi once","Finishing v2 request","New scan NOT saved",HOLD_MS);signalResult(false,0);return;}
+  Card *c=cardFor(uid,true);if(!c){lcdLines("Card limit reached","512 cards maximum","Export / see teacher","Scan NOT saved",HOLD_MS);signalResult(false,0);return;}
+  if(c->lastTap&&uptimeMs()-c->lastTap<COOLDOWN_MS){lcdLines(c->name[0]?c->name:uid,"Already recorded","Remove card / wait","Status unchanged",HOLD_MS);signalResult(false,0);return;}
+  uint8_t target=3-c->state;
+  if(!c->active||mode=="paused"||(mode=="surrender"&&target!=1)||(mode=="unsurrender"&&target!=2)){lcdLines(c->name[0]?c->name:uid,"Action not allowed","See teacher","Status unchanged",HOLD_MS);signalResult(false,0);return;}
+  Frame e={};e.magic=MAGIC;e.version=1;e.bytes=64;e.sequence=lastSequence+1;e.boot=bootId;e.uptime=uptimeMs();
+  time_t t=time(nullptr);e.timestamp=t>=1577836800?(uint64_t)t*1000:0;e.length=len;memcpy(e.uid,bytes,len);e.state=target;e.previous=c->state;e.crc=checksum((const uint8_t*)&e,60);
+  if(!e.sequence||!appendFrame(e)){storageError("Full or write error");return;}
+  c->state=target;c->lastSequence=e.sequence;c->lastTap=uptimeMs();
+  String date="Time not set";if(e.timestamp){struct tm ph;localtime_r(&t,&ph);char out[21];strftime(out,sizeof(out),"%m/%d %I:%M:%S %p",&ph);date=out;}
+  lcdLines(c->name[0]?c->name:uid,target==1?"SURRENDER":"UNSURRENDER","Saved on device",date,HOLD_MS);signalResult(true,target);
+  JsonDocument d;d["type"]="scan";d["sequence"]=e.sequence;d["uid"]=uid;d["state"]=target==1?"surrender":"unsurrender";serialJSON(d);
+}
+void pollCard(){
+  if(!readerOK||uptimeMs()<nextPoll)return;nextPoll=uptimeMs()+30;
+  byte atqa[2],size=2;MFRC522::StatusCode status=rfid.PICC_WakeupA(atqa,&size);
+  bool present=status==MFRC522::STATUS_OK||status==MFRC522::STATUS_COLLISION;
+  if(!present){if(!absentSince)absentSince=uptimeMs();if(uptimeMs()-absentSince>=120){heldUid="";bootGuard=false;}return;}
+  absentSince=0;
+  if(!rfid.PICC_ReadCardSerial())return;
+  String uid=uidText(rfid.uid.uidByte,rfid.uid.size);
+  if(bootGuard){if(heldUid!=uid){heldUid=uid;lcdLines("Remove card first","Then tap to record","Power restored","Previous state kept",HOLD_MS);}}
+  else if(uid!=heldUid){heldUid=uid;acceptCard(uid,rfid.uid.uidByte,rfid.uid.size);}
+  rfid.PICC_HaltA();rfid.PCD_StopCrypto1();
+}
+void networkWorker(void*){
+  Job task;Reply result;uint64_t lastAttempt=0;bool started=false;
+  for(;;){
+    if(WiFi.status()!=WL_CONNECTED&&(!started||uptimeMs()-lastAttempt>30000)){started=true;lastAttempt=uptimeMs();WiFi.disconnect();WiFi.begin(WIFI_SSID,WIFI_PASSWORD);}
+    if(xQueueReceive(jobs,&task,pdMS_TO_TICKS(100))!=pdTRUE)continue;
+    memset(&result,0,sizeof(result));result.type=task.type;result.base=task.base;result.status=-1;
+    if(WiFi.status()==WL_CONNECTED&&time(nullptr)>=1577836800){
+      NetworkClientSecure client;client.setCACert(ROOT_CA);client.setHandshakeTimeout(6);
+      HTTPClient http;http.setConnectTimeout(5000);http.setTimeout(8000);http.setReuse(false);
+      String url=serverUrl+(task.type==3?"/api/device/scan":task.type==1?"/api/device/offline-sync":"/api/device/roster?after="+String(task.after)+"&device_id="+deviceId);
+      if(http.begin(client,url)){http.addHeader("X-Device-Key",DEVICE_API_KEY);http.addHeader("Content-Type","application/json");result.status=task.type!=2?http.POST((uint8_t*)task.payload,strlen(task.payload)):http.GET();
+        if(result.status==200){String body=http.getString();if(body.length()<sizeof(result.payload))body.toCharArray(result.payload,sizeof(result.payload));else result.status=-2;}http.end();}
     }
+    xQueueSend(replies,&result,portMAX_DELAY);
   }
 }
-void connectWiFi() {
-  WiFi.mode(WIFI_STA);
-  WiFi.setAutoReconnect(true);
-  WiFi.persistent(false);
-  WiFi.setSleep(false);
-  configTime(
-    0,
-    0,
-    "pool.ntp.org",
-    "time.google.com",
-    "time.cloudflare.com"
-  );
-  WiFi.begin(
-    WIFI_SSID,
-    WIFI_PASSWORD
-  );
-  lastWiFiAttempt = millis();
+bool validUid(const String &uid){if(uid.length()!=8&&uid.length()!=14&&uid.length()!=20)return false;for(char c:uid)if(!((c>='0'&&c<='9')||(c>='A'&&c<='F')))return false;return true;}
+bool applyProfile(JsonObject r,uint32_t base){
+  String uid=r["uid"]|"";if(!validUid(uid))return false;Card *c=cardFor(uid,true);if(!c)return false;
+  String name=r["name"]|"";for(size_t i=0;i<name.length();i++)if((uint8_t)name[i]<32||(uint8_t)name[i]>126)name[i]='?';
+  if(name.length()>20)name=name.substring(0,20);
+  if(name!=c->name||c->active!=(bool)(r["active"]|true)){name.toCharArray(c->name,21);c->active=r["active"]|true;profileDirty=true;}
+  if(c->lastSequence<=base){uint8_t st=String(r["state"]|"unsurrender")=="surrender"?1:2;if(c->state!=st||c->snapshot!=base){c->state=st;c->snapshot=base;profileDirty=true;}}
+  return true;
 }
-void setup() {
-  Serial.begin(115200);
-  delay(250);
-  Serial.println();
-  Serial.println("====================================");
-  Serial.println("       PHONEKEEP ESP32");
-  Serial.println("       FIRMWARE 2.2.0");
-  Serial.println("====================================");
-  Serial.println(
-    "Server: " + String(SERVER_URL)
-  );
-  Serial.println(
-    "Device: " + String(DEVICE_ID)
-  );
-  pinMode(GREEN_LED_PIN, OUTPUT);
-  pinMode(RED_LED_PIN, OUTPUT);
-  pinMode(BUZZER_PIN, OUTPUT);
-  digitalWrite(
-    BUZZER_PIN,
-    BUZZER_ACTIVE_HIGH ? LOW : HIGH
-  );
-  indicators(false, false, 0);
-  Wire.begin(
-    LCD_SDA,
-    LCD_SCL
-  );
-  lcdReady =
-    lcd.begin(
-      LCD_COLS,
-      LCD_ROWS
-    ) == 0;
-  if (lcdReady) {
-    lcd.backlight();
-  }
-  showLines(
-    "PhoneKeep",
-    "Starting..."
-  );
-  storageReady = prefs.begin(
-    "pk-cloud",
-    false
-  );
-  if (storageReady) {
-    String saved =
-      prefs.getString("pending", "");
-    if (!saved.isEmpty()) {
-      JsonDocument doc;
-      if (
-        deserializeJson(doc, saved) ||
-        !doc["uid"].is<const char *>() ||
-        !doc["request_id"].is<const char *>() ||
-        doc["server"] != SERVER_URL ||
-        doc["device"] != DEVICE_ID
-      ) {
-        Serial.println(
-          "[STORAGE] Invalid pending record"
-        );
-        storageReady = false;
-      } else {
-        pendingUID =
-          doc["uid"].as<String>();
-        pendingID =
-          doc["request_id"].as<String>();
-        pendingBlocked = false;
-        Serial.println(
-          "[STORAGE] Pending scan restored"
-        );
-      }
+void processNetwork(){
+  if(!networkEnabled||!storeOK)return;
+  if(xQueueReceive(replies,&reply,0)==pdTRUE){
+    netBusy=false;nextNetwork=uptimeMs()+10000;
+    JsonDocument d;bool ok=reply.status==200&&!deserializeJson(d,reply.payload)&&d["ok"].as<bool>();
+    if(reply.type==3&&reply.status==200&&!deserializeJson(d,reply.payload)&&String(d["uid"]|"")==legacyUID&&String(d["request_id"]|"")==legacyID&&d["outcome"].is<const char*>()){
+      Card *c=cardFor(legacyUID,true);
+      if(c){if(!c->lastSequence){if(d["state"].is<const char*>())c->state=String(d["state"].as<const char*>())=="surrender"?1:2;strlcpy(c->name,d["student_name"]|legacyUID.c_str(),21);c->snapshot=lastSequence;}
+        if(saveProfiles()){Preferences old;if(old.begin("pk-cloud",false)){bool removed=old.remove("pending");old.end();if(removed){legacyPending=false;legacyPayload="";nextNetwork=uptimeMs()+200;}}}}
     }
-  } else {
-    Serial.println(
-      "[STORAGE] Initialization failed"
-    );
+    else if(ok&&reply.type==1){uint32_t ack=d["last_sequence"]|0;if(String(d["instance_id"]|"")==instanceId&&ack>=ackSequence&&ack<=lastSequence&&ack>=reply.base){if(prefs.putUInt("ack",ack)==4){ackSequence=ack;nextNetwork=uptimeMs()+200;nextRoster=0;}else storageError("Sync marker error");}}
+    else if(ok&&reply.type==2&&String(d["version"]|"")=="3.0.0"&&d["students"].is<JsonArray>()){
+      String newMode=d["mode"]|"toggle";if((newMode=="toggle"||newMode=="surrender"||newMode=="unsurrender"||newMode=="paused")&&newMode!=mode){mode=newMode;profileDirty=true;}
+      for(JsonObject r:d["students"].as<JsonArray>())if(!applyProfile(r,reply.base)){lcdLines("Roster limit/error","Check teacher site","Existing scans safe","",HOLD_MS);}
+      if(profileDirty&&!saveProfiles()){storageError("Name cache error");return;}
+      bool more=d["more"]|false;rosterAfter=more?(d["after"]|0):0;nextRoster=more?0:uptimeMs()+30000;nextNetwork=uptimeMs()+300;
+    }
+    JsonDocument out;out["type"]="sync";out["http"]=reply.status;out["ack"]=ackSequence;out["pending"]=lastSequence-ackSequence;serialJSON(out);
   }
-  SPI.begin(
-    SCK_PIN,
-    MISO_PIN,
-    MOSI_PIN,
-    SS_PIN
-  );
-  rfid.PCD_Init();
-  delay(50);
-  const byte version =
-    rfid.PCD_ReadRegister(
-      MFRC522::VersionReg
-    );
-  readerReady =
-    version != 0x00 &&
-    version != 0xFF;
-  Serial.printf(
-    "[RFID] Version: 0x%02X\n",
-    version
-  );
-  connectWiFi();
-  showLines(
-    "Connecting WiFi",
-    "Please wait..."
-  );
+  if(netBusy||uptimeMs()<nextNetwork||WiFi.status()!=WL_CONNECTED||time(nullptr)<1577836800)return;
+  memset(&job,0,sizeof(job));job.base=lastSequence;
+  if(legacyPending){job.type=3;legacyPayload.toCharArray(job.payload,sizeof(job.payload));}
+  else if(ackSequence<lastSequence){job.type=1;JsonDocument d;d["instance_id"]=instanceId;d["device_id"]=deviceId;JsonArray a=d["frames"].to<JsonArray>();
+    uint32_t end=min(lastSequence,ackSequence+10);for(uint32_t n=ackSequence+1;n<=end;n++){Frame f;if(!getFrame(n,f)){storageError("Journal read error");return;}a.add(frameHex(f));}job.base=end;serializeJson(d,job.payload,sizeof(job.payload));
+  }else if(uptimeMs()>=nextRoster){job.type=2;job.after=rosterAfter;}
+  else return;
+  if(xQueueSend(jobs,&job,0)==pdTRUE)netBusy=true;
 }
-void loop() {
-  const unsigned long tick = millis();
-  if (
-    ledUntil &&
-    (long)(tick - ledUntil) >= 0
-  ) {
-    indicators(
-      false,
-      false,
-      0
-    );
-  }
-  if (!storageReady) {
-    showLines(
-      "Storage error",
-      "Check device"
-    );
-    delay(100);
-    return;
-  }
-  if (!readerReady) {
-    showLines(
-      "RFID not found",
-      "Check wiring"
-    );
-    delay(100);
-    return;
-  }
-  if (WiFi.status() != WL_CONNECTED) {
-    if (wifiWasConnected) {
-      Serial.println(
-        "[WiFi] Connection lost"
-      );
-    }
-    wifiWasConnected = false;
-    serverOnline = false;
-    showLines(
-      "WiFi offline",
-      pendingID.isEmpty()
-        ? "Scan when online"
-        : "Record pending"
-    );
-    if (
-      tick - lastWiFiAttempt >= WIFI_RETRY_MS
-    ) {
-      WiFi.disconnect(false, false);
-      WiFi.begin(WIFI_SSID, WIFI_PASSWORD);
-      lastWiFiAttempt = tick;
-    }
-    delay(30);
-    return;
-  }
-  if (!wifiWasConnected) {
-    wifiWasConnected = true;
-    lastHeartbeat = 0;
-    Serial.print(
-      "[WiFi] Connected. IP: "
-    );
-    Serial.println(
-      WiFi.localIP()
-    );
-    Serial.print(
-      "[WiFi] RSSI: "
-    );
-    Serial.print(
-      WiFi.RSSI()
-    );
-    Serial.println(" dBm");
-  }
-  if (time(nullptr) < 1735689600) {
-    showLines(
-      "Syncing time",
-      "Internet needed"
-    );
-    delay(100);
-    return;
-  }
-  if (!pendingID.isEmpty()) {
-    if (pendingBlocked) {
-      showLines(
-        "Scan paused",
-        "Check server/API"
-      );
-      delay(100);
-      return;
-    }
-    if (
-      tick - lastRetry >= RETRY_MS
-    ) {
-      sendPending();
-    }
-    delay(30);
-    return;
-  }
-  if (
-    (!displayUntil || (long)(tick - displayUntil) >= 0) &&
-    (lastHeartbeat == 0 || tick - lastHeartbeat >= HEARTBEAT_MS)
-  ) {
-    heartbeat();
-  }
-  if (
-    !displayUntil ||
-    (long)(millis() - displayUntil) >= 0
-  ) {
-    if (cardHeld) {
-      showLines(
-        "Remove your card",
-        "Before next tap"
-      );
-    } else if (!serverOnline) {
-      showLines(
-        "Server offline",
-        "Check internet"
-      );
-    } else {
-      showLines(
-        "PhoneKeep ready",
-        "Scan your card",
-        0,
-        "New cards auto-save",
-        "Surrender / Return"
-      );
-    }
-  }
-  if (cardHeld) {
-    if (
-      tick - lastPresence < CARD_POLL_MS
-    ) {
-      delay(10);
-      return;
-    }
-    lastPresence = tick;
-    byte atqa[2];
-    byte size = sizeof(atqa);
-    MFRC522::StatusCode status =
-      rfid.PICC_WakeupA(
-        atqa,
-        &size
-      );
-    if (
-      status == MFRC522::STATUS_TIMEOUT
-    ) {
-      if (++absentCount >= CARD_RELEASE_POLLS) {
-        cardHeld = false;
-        absentCount = 0;
-        Serial.println(
-          "[RFID] Card removed"
-        );
-      }
-    } else {
-      absentCount = 0;
-      if (rfid.PICC_ReadCardSerial()) {
-        rfid.PICC_HaltA();
-      }
-    }
-    delay(10);
-    return;
-  }
-  if (
-    !rfid.PICC_IsNewCardPresent() ||
-    !rfid.PICC_ReadCardSerial()
-  ) {
-    delay(15);
-    return;
-  }
-  String uid = "";
-  for (
-    byte i = 0;
-    i < rfid.uid.size;
-    i++
-  ) {
-    if (
-      rfid.uid.uidByte[i] < 0x10
-    ) {
-      uid += '0';
-    }
-    uid += String(
-      rfid.uid.uidByte[i],
-      HEX
-    );
-  }
-  uid.toUpperCase();
-  Serial.println();
-  Serial.println(
-    "[RFID] Card detected"
-  );
-  Serial.println(
-    "[RFID] UID: " + uid
-  );
-  indicators(false, false, 0);
-  scanBeep();
-  rfid.PICC_HaltA();
-  rfid.PCD_StopCrypto1();
-  cardHeld = true;
-  absentCount = 0;
-  if (!savePending(uid)) {
-    rejectedFlash();
-    showLines(
-      "Not recorded",
-      "Storage error",
-      3500
-    );
-    return;
-  }
-  sendPending();
+void serialCommand(String command){
+  JsonDocument d;d["type"]="reply";d["command"]=command;d["ok"]=true;
+  if(command=="INFO"){d["format"]="phonekeep-offline-v1";d["instance_id"]=instanceId;d["device_id"]=deviceId;d["last_sequence"]=lastSequence;d["synced_sequence"]=ackSequence;d["storage_ok"]=storeOK;d["legacy_pending"]=legacyPending;d["firmware"]="3.0.0";}
+  else if(command.startsWith("READ ")){uint32_t n=command.substring(5).toInt();Frame f;if(getFrame(n,f)){d["sequence"]=n;d["frame"]=frameHex(f);}else{d["ok"]=false;d["error"]="Record unavailable";}}
+  else if(command.startsWith("TIME ")){int64_t seconds=strtoll(command.substring(5).c_str(),nullptr,10);if(seconds>=1577836800&&seconds<4102444800LL){struct timeval tv={(time_t)seconds,0};settimeofday(&tv,nullptr);}else d["ok"]=false;}
+  else if(command.startsWith("ACK ")){uint32_t n=command.substring(4).toInt();if(n<ackSequence||n>lastSequence||prefs.putUInt("ack",n)!=4)d["ok"]=false;else ackSequence=n;}
+  else if(command.startsWith("PROFILE ")&&storeOK){JsonDocument profile;if(deserializeJson(profile,command.substring(8))||!applyProfile(profile.as<JsonObject>(),ackSequence)|| (profileDirty&&!saveProfiles()))d["ok"]=false;}
+  else if(command.startsWith("MODE ")&&storeOK){String next=command.substring(5);if(next=="toggle"||next=="surrender"||next=="unsurrender"||next=="paused"){mode=next;if(!saveProfiles())d["ok"]=false;}else d["ok"]=false;}
+  else{d["ok"]=false;d["error"]="Unknown command";}
+  serialJSON(d);
+}
+void pollSerial(){for(int n=0;n<80&&Serial.available();n++){char c=Serial.read();if(c=='\n'){serialLine.trim();serialCommand(serialLine);serialLine="";}else if(c!='\r'){serialLine+=c;if(serialLine.length()>512)serialLine="";}}}
+void setup(){
+  Serial.begin(115200);pinMode(25,OUTPUT);pinMode(26,OUTPUT);pinMode(27,OUTPUT);digitalWrite(27,BUZZER_ACTIVE_HIGH?LOW:HIGH);
+  Wire.begin(21,22);Wire.setTimeOut(50);lcdOK=lcd.begin(20,4)==0;if(lcdOK)lcd.backlight();
+  lcdLines("Starting reader...","Restoring saved data");
+  setenv("TZ","PHT-8",1);tzset();
+  deviceId=DEVICE_ID;serverUrl=SERVER_URL;while(serverUrl.endsWith("/"))serverUrl.remove(serverUrl.length()-1);
+  storeOK=restoreJournal();if(!storeOK)storageError("Restore failed");
+  Preferences old;if(old.begin("pk-cloud",true)){legacyPayload=old.getString("pending","");old.end();}
+  if(legacyPayload.length()){legacyPending=true;JsonDocument legacy;if(!deserializeJson(legacy,legacyPayload)){legacyUID=legacy["uid"]|"";legacyID=legacy["request_id"]|"";String previousServer=legacy["server"]|"";while(previousServer.endsWith("/"))previousServer.remove(previousServer.length()-1);if(previousServer!=serverUrl||String(legacy["device"]|"")!=deviceId)storageError("Old reader mismatch");}else storageError("Old scan unreadable");}
+  SPI.begin(18,19,23,5);rfid.PCD_Init();byte version=rfid.PCD_ReadRegister(MFRC522::VersionReg);readerOK=version!=0&&version!=255;
+  networkEnabled=strlen(WIFI_SSID)>0&&String(WIFI_SSID)!="YOUR_WIFI_NAME"&&serverUrl.startsWith("https://")&&strlen(DEVICE_API_KEY)==64;
+  if(networkEnabled){jobs=xQueueCreate(1,sizeof(Job));replies=xQueueCreate(1,sizeof(Reply));WiFi.mode(WIFI_STA);WiFi.setSleep(false);WiFi.setAutoReconnect(true);configTime(8*3600,0,"pool.ntp.org","time.google.com");if(!jobs||!replies||xTaskCreatePinnedToCore(networkWorker,"phonekeep-sync",24576,nullptr,1,nullptr,0)!=pdPASS)networkEnabled=false;}
+  if(storeOK&&readerOK)standby();else if(!readerOK)lcdLines("RFID not detected","Check RC522 wiring","3.3V power only");
+  serialCommand("INFO");
+}
+void loop(){
+  uint64_t t=uptimeMs();if(beepUntil&&t>=beepUntil){digitalWrite(27,BUZZER_ACTIVE_HIGH?LOW:HIGH);beepUntil=0;}
+  if(ledUntil&&t>=ledUntil){digitalWrite(25,LOW);digitalWrite(26,LOW);ledUntil=0;}
+  if(displayUntil&&t>=displayUntil&&storeOK&&readerOK)standby();
+  pollCard();pollSerial();processNetwork();delay(1);
 }

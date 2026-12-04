@@ -1,43 +1,40 @@
-# Calamba Institute PhoneKeep 2.2.0
+# Calamba Institute PhoneKeep 3.0
 
-Teacher-only phone surrender and return records using Vercel, Supabase PostgreSQL, and an ESP32 RFID reader. Start with [DEPLOY-GUIDE.md](DEPLOY-GUIDE.md). Hardware and upload instructions are in [HARDWARE.md](HARDWARE.md).
+Offline-first ESP32 phone surrender/return with a teacher-only Vercel website and Supabase database. See START-HERE.txt and UPDATE-EXISTING.md for your existing installation.
 
-For your existing installation, follow [UPDATE-EXISTING.md](UPDATE-EXISTING.md). New cards appear automatically in **New cards**. Complete the student details once; subsequent taps record handovers.
+## Daily use
 
-The website retains the supplied school logo and Grade 12 sections: Altocumulos, Cirrus, Stratus, Nimbus, Currency. Grade 11 displays “Coming soon”. Register each student and RFID card, record handovers, filter history by student/section/date, export CSV/JSON, and make teacher corrections with a reason. Archived students retain their history. There is no student sign-up.
+Power the ESP32 from a suitable USB wall adapter. It reads cards and saves handovers to internal flash without Wi-Fi or a computer. Green means Surrender saved on the device; red means Unsurrender saved, or an error explained on the LCD. A short beep accompanies an accepted tap. Held cards do not repeatedly toggle. The same card has a 10-second cooldown; a different student's card can be read immediately.
 
-The first successful tap of a card with completed student details changes Unsurrender to Already surrendered; the next eligible tap changes it to Unsurrender. The LCD displays Surrender or Unsurrender only after the server confirms the stored result. Green means a confirmed surrender; red means a confirmed return. Blinking red means the scan was rejected, ignored, or unconfirmed. An 80 ms buzzer sound acknowledges each newly read card, before the save result. A beep alone does not mean the record was saved.
+The LCD result stays for 8 seconds unless another card replaces it. Standby reads:
 
-| Part | Location |
-|---|---|
-| Website | `public/` |
-| Vercel function entry | `api/index.mjs` |
-| Protected API | `server.mjs` |
-| Supabase schema | `supabase/schema.sql` |
-| Database adapter | `lib/database.mjs` |
-| ESP32 sketch | `firmware/PhoneKeep/PhoneKeep.ino` |
-| Firmware configuration template | `firmware/PhoneKeep/config.example.h` |
-| Integration tests | `tests/system.test.mjs` |
-
-## How records are protected
-
-The browser calls the same-origin Vercel API. Only the API connects to the private `phonekeep` PostgreSQL schema. Supabase publishable, anon, and service-role API keys are not used. No database credential is sent to the browser or ESP32. The first teacher account requires a private setup token; passwords use salted scrypt. Sessions use Secure, HttpOnly, SameSite cookies, with CSRF checks for changes. Login throttles persist in PostgreSQL across Vercel function instances. The application currently has one teacher account; additional accounts are not exposed through public registration.
-
-Every scan has a persistent request ID. Database transactions and a transaction-scoped advisory lock serialize custody changes across function instances. Retries return the original result rather than toggling twice. A second, different scan within 10 seconds is ignored. A teacher correction appends an event; database triggers reject edits/deletions of event and audit history. Database administrators retain administrative control of their database.
-
-The ESP32 verifies HTTPS certificates with the ESP32 core's built-in CA bundle and synchronizes its clock before HTTPS requests. A request awaiting confirmation is stored in NVS and retried with the same ID after reconnection or restart. Other cards are blocked until the pending request is resolved. The timestamp is server acceptance time; this is not an offline attendance logger. No automatic midnight status reset occurs.
-
-The dashboard and open History view refresh every 3 seconds while visible. Reader heartbeat is every 30 seconds; offline detection can take up to 75 seconds. Keep the phone handover supervised: an RFID tap proves a card was read, while the teacher checks the actual phone.
-
-## Developer commands
-
-Use Node.js 24. Copy `.env.example` to `.env` and enter your own values for an optional local preview. Set `APP_ORIGIN=http://localhost:3000` for that preview. This preview connects to the configured Supabase database; use a separate test project when experimenting.
-
-```sh
-npm ci
-npm run build
-npm test
-npm start
+```text
+Please surrender
+Your phone and
+goodluck to your
+study!
 ```
 
-Tests use disposable embedded PostgreSQL through PGlite, not your Supabase database. Cloud credentials are not needed for the tests. Hardware upload and actual hosted-network verification must be completed after your accounts and reader are configured.
+The result shows the cached student name (first 20 display characters), SURRENDER or UNSURRENDER, Saved on device, and time if available. A new UID displays its card number until teacher details have been downloaded to the reader. First unknown-card tap registers the UID locally AND records Surrender. Subsequent taps toggle its saved state. After sync, use New cards → Add details to link every saved handover to the student. Automatic UID registration cannot discover the student's name.
+
+## Sync and power loss
+
+Optional Wi-Fi uploads records in the background. Network waits do not stop RFID polling. Pending records retry with the same reader identity and sequence; the server rejects conflicting records and ignores exact retries. The reader restores its last state and journal after restart. Remove a card already sitting on the antenna during startup, then tap it again.
+
+Without Wi-Fi on the reader, open the website in desktop Chrome or Edge, sign in, connect a USB data cable, close Arduino Serial Monitor, and choose Settings → Sync via USB. The computer needs internet to reach the cloud website. This transfers pending records and downloads names/status/mode to the reader. Download reader backup saves the full device journal as JSON; the teacher can import that JSON later.
+
+Without a battery RTC, the device cannot know the real date/time after a complete power loss until NTP or USB sets the clock. Those scans honestly show Time not set and retain boot number, uptime and scan order. The separate received/sync timestamp is not presented as the original scan time. No scans can occur while the device has no power. Website records update only after a connection succeeds.
+
+## Limits and recovery
+
+Use one authoritative offline reader per classroom. Do not alternate independent offline readers for the same cards while disconnected. Sync pending scans before teacher status corrections, card reassignment or reader replacement; otherwise disconnected readers still use their cached state. Mode/archiving changes take effect on a disconnected reader only after its next roster download or USB sync.
+
+The reader caches at most 512 distinct cards. Flash capacity is finite. Records are never automatically erased to make space. On full/corrupt storage the device stops accepting handovers instead of falsely reporting success. Export backups regularly. Do not enable Erase All Flash, change partition layout, or upload a filesystem image on a device holding records. Normal sketch-only updates with the same partition preserve the journal. Existing v2 pending requests are retained and must finish on their configured Wi-Fi before accepting new offline scans.
+
+## Development
+
+Node 24, PostgreSQL via postgres.js, vanilla browser JavaScript. Run npm ci, npm run build and npm test. Tests use isolated PGlite PostgreSQL, never production student data. New installations run supabase/schema.sql. Existing installations use supabase/upgrade-offline.sql after upgrade-auto-register.sql if still on v2.1. RLS and private-schema permissions intentionally deny direct browser database access; the authenticated server handles all records.
+
+The dashboard fetches a consistent database snapshot in one query. Student registration has a retry identifier, and successful saves do not fail because a later cleanup request failed. The Vercel function region is bom1 to match this project's Mumbai database. Keep the included certificate verification enabled.
+
+School logo and all five Grade 12 sections are retained; Grade 11 is Coming soon. Hardware wiring and upload instructions are in HARDWARE.md. Verification scope and remaining physical tests are in VERIFICATION.txt.

@@ -13,3 +13,5 @@
 @media(max-width:800px){.sidebar .brand small{display:block;font-size:.59rem}.sidebar .school-logo{width:42px;height:42px}}
 .content>.info{margin-bottom:20px}.empty-table{min-width:0;width:100%}.empty-table thead{display:none}.empty-table .empty{white-space:normal}.empty-table .empty p{white-space:normal}
 @media(max-width:800px){.sidebar .nav-group{flex-wrap:wrap}.nav-btn{white-space:nowrap}}
+
+.offline-card{background:linear-gradient(135deg,#fffdf7,#f7f0df);border-color:#dbcba9}.offline-card h2{font-size:1.4rem;margin-top:8px}.offline-card .button-row{flex-wrap:wrap;margin:20px 0}.offline-card .field{margin:20px 0}.offline-card .info{margin-top:18px}.stat,.section-card,.panel,.settings-card{box-shadow:0 6px 22px #3b2c1110}.status-strip{border-left:4px solid #b18b39}.table-wrap td{padding-top:19px;padding-bottom:19px}.badge{white-space:nowrap}.content{padding-top:32px}.page-head h1{letter-spacing:-.035em}

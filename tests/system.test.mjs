@@ -136,7 +136,7 @@ test('Login throttle survives a new function instance',async t=>{
 test('Private schema denies anonymous database access and enables row-level security',async t=>{
   const f=await fixture(t);
   const rows=(await f.engine.query("SELECT relname,relrowsecurity FROM pg_class JOIN pg_namespace n ON n.oid=relnamespace WHERE n.nspname='phonekeep' AND relkind='r'")).rows;
-  assert.equal(rows.length,11);assert.ok(rows.every(r=>r.relrowsecurity));
+  assert.equal(rows.length,13);assert.ok(rows.every(r=>r.relrowsecurity));
   await f.engine.exec('CREATE ROLE anonymous_reader; SET ROLE anonymous_reader');
   await assert.rejects(()=>f.engine.query('SELECT * FROM phonekeep.students'),/permission denied/);
   await assert.rejects(()=>f.engine.query('SELECT * FROM phonekeep.pending_cards'),/permission denied/);
@@ -235,4 +235,70 @@ test('Records backup preserves pending cards and the upgrade script is repeatabl
   await target.engine.exec(sql);await target.engine.exec(sql);
   assert.equal((await target.request('/api/dashboard')).data.pending_cards.length,1);
   assert.equal((await target.request('/api/session')).data.user.username,'teacher');
+});
+
+function offlineFrame({seq=1,boot=1,uid='A1B2C3D4',state=1,time=0,uptime=1000}={}){
+  const b=Buffer.alloc(64);b.writeUInt32LE(0x504b4f33,0);b.writeUInt16LE(1,4);b.writeUInt16LE(64,6);b.writeUInt32LE(seq,8);b.writeUInt32LE(boot,12);b.writeBigUInt64LE(BigInt(uptime),16);b.writeBigUInt64LE(BigInt(time),24);b[32]=uid.length/2;Buffer.from(uid,'hex').copy(b,33);b[43]=state;b[44]=3-state;
+  let crc=0xffffffff;for(const byte of b.subarray(0,60)){crc^=byte;for(let n=0;n<8;n++)crc=(crc>>>1)^((crc&1)?0xedb88320:0);}b.writeUInt32LE((crc^0xffffffff)>>>0,60);return b.toString('hex');
+}
+const offlineBody=frames=>({device_id:'reader-1',instance_id:'1234567890abcdef',frames});
+const uploadOffline=(f,frames)=>f.request('/api/device/offline-sync',{method:'POST',auth:false,headers:{'X-Device-Key':f.key()},body:offlineBody(frames)});
+
+test('Offline reboot records link to a student with honest unknown times and idempotent retries',async t=>{
+  const f=await fixture(t);const one=offlineFrame(),two=offlineFrame({seq:2,boot:2,state:2});
+  assert.equal((await uploadOffline(f,[one])).status,200);
+  await f.restart();assert.equal((await uploadOffline(f,[one,two])).data.last_sequence,2);
+  assert.equal((await f.request('/api/history')).data.total,0);
+  assert.equal((await f.request('/api/dashboard')).data.pending_cards[0].scan_count,2);
+  const id=await f.add();let dashboard=(await f.request('/api/dashboard')).data;
+  assert.equal(dashboard.pending_cards.length,0);assert.equal(dashboard.students[0].state,'unsurrender');assert.equal(dashboard.students[0].last_event_at,null);assert.ok(dashboard.students[0].last_event_id);
+  let history=(await f.request('/api/history')).data;assert.equal(history.total,2);assert.equal(history.rows[0].happened_at,null);assert.equal(history.rows[1].state,'surrender');assert.match(history.rows[0].note,/Boot 2/);assert.ok(history.rows[0].received_at);
+  assert.equal((await uploadOffline(f,[one,two])).data.added,0);assert.equal((await f.request('/api/history')).data.total,2);
+  const csv=(await f.request('/api/history.csv')).data;assert.match(csv,/Time not set/);assert.doesNotMatch(csv,/1970/);
+  const exported=(await f.request('/api/backup')).data;const target=await fixture(t);await importRecords(target.db(),exported);
+  assert.equal((await target.request('/api/history')).data.total,2);assert.equal((await target.request('/api/dashboard')).data.students[0].last_event_id,dashboard.students[0].last_event_id);
+  assert.equal((await uploadOffline(target,[one,two])).data.added,0);
+  assert.equal((await f.request('/api/history?from=2026-11-27')).data.total,0);
+});
+
+test('Offline batches reject gaps, tampered records and wrong authorization atomically',async t=>{
+  const f=await fixture(t);await f.add();
+  assert.equal((await f.request('/api/device/offline-sync',{method:'POST',auth:false,body:offlineBody([offlineFrame()])})).status,401);
+  assert.equal((await f.request('/api/offline/import',{method:'POST',auth:false,body:offlineBody([offlineFrame()])})).status,401);
+  assert.equal((await uploadOffline(f,[offlineFrame(),offlineFrame({seq:3})])).status,409);
+  assert.equal((await f.request('/api/history')).data.total,0);
+  assert.equal((await uploadOffline(f,[offlineFrame().replace(/^./,'0')])).status,400);
+  assert.equal((await uploadOffline(f,[offlineFrame()])).data.last_sequence,1);
+  assert.equal((await uploadOffline(f,[offlineFrame({state:2})])).status,409);
+  assert.equal((await f.request('/api/offline/import',{method:'POST',body:offlineBody([offlineFrame(),offlineFrame({seq:2,state:2})])})).status,200);
+  assert.equal((await f.request('/api/dashboard')).data.students[0].state,'unsurrender');
+});
+
+test('Consecutive student scans, clocked offline history, and paginated roster preserve separate states',async t=>{
+  const f=await fixture(t);for(let i=1;i<=18;i++)await f.add({student_no:'ST-'+i,uid:i.toString(16).padStart(8,'0').toUpperCase()});
+  const frames=Array.from({length:10},(_,i)=>offlineFrame({seq:i+1,uid:(i+1).toString(16).padStart(8,'0').toUpperCase(),time:Date.parse('2026-11-27T00:00:00Z')+i*500,uptime:i*500+1000}));
+  assert.equal((await uploadOffline(f,frames)).data.added,10);
+  const board=(await f.request('/api/dashboard')).data;assert.equal(board.students.filter(s=>s.state==='surrender').length,10);
+  assert.equal((await f.request('/api/history?from=2026-11-27&to=2026-11-27')).data.total,10);
+  const roster=after=>f.request('/api/device/roster?after='+after+'&device_id=reader-1',{auth:false,headers:{'X-Device-Key':f.key()}});
+  assert.equal((await f.request('/api/device/roster',{auth:false})).status,401);
+  const first=(await roster(0)).data;assert.equal(first.students.length,16);assert.equal(first.more,true);
+  const second=(await roster(first.after)).data;assert.equal(second.students.length,2);assert.equal(second.more,false);
+  assert.equal(first.students[0].state,'surrender');assert.equal(second.students[0].state,'unsurrender');
+});
+
+test('Student registration retry survives a lost response and rejects different payload under the same request',async t=>{
+  const f=await fixture(t);const registration_id=randomUUID(),body={...student(),registration_id};
+  const one=await f.request('/api/students',{method:'POST',body});assert.equal(one.status,201);
+  await f.restart();const two=await f.request('/api/students',{method:'POST',body});assert.equal(two.status,201);assert.equal(two.data.id,one.data.id);assert.equal(two.data.student.name,body.name);
+  const changed=await f.request('/api/students',{method:'POST',body:{...body,name:'Changed name'}});assert.equal(changed.status,409);
+  assert.equal((await f.request('/api/dashboard')).data.students.length,1);
+  assert.equal((await f.db().prepare("SELECT count(*) n FROM audit WHERE action='student_created'").get()).n,1);
+});
+
+test('Adding details to a card with a large offline backlog links history in one bounded bulk operation',async t=>{
+  const f=await fixture(t);
+  for(let start=1;start<=100;start+=10){const frames=Array.from({length:10},(_,i)=>offlineFrame({seq:start+i,state:(start+i)%2?1:2,uptime:(start+i)*11000}));assert.equal((await uploadOffline(f,frames)).status,200);}
+  const id=await f.add();const h=(await f.request('/api/history')).data;assert.equal(h.total,100);assert.equal((await f.request('/api/dashboard')).data.students[0].state,'unsurrender');
+  assert.equal((await f.db().prepare('SELECT count(*) n FROM offline_scans WHERE event_id IS NULL').get()).n,0);
 });
