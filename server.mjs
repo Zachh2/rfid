@@ -348,7 +348,7 @@ export function createApp({ db = createDatabase(), now = () => Date.now(), coold
         }
         fail(404, 'API endpoint not found.');
       }
-      const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/offline-ui.js': ['offline-ui.js','text/javascript'], '/style.css': ['style.css','text/css'], '/favicon.svg': ['favicon.svg','image/svg+xml'], '/school-logo.png': ['school-logo.png','image/png'] };
+      const files = { '/': ['index.html','text/html'], '/app.js': ['app.js','text/javascript'], '/offline-ui.js': ['offline-ui.js','text/javascript'], '/style.css': ['style.css','text/css'], '/favicon.svg': ['favicon.svg','image/svg+xml'], '/school-logo.png': ['school-logo.png','image/png'], '/seal.png': ['seal.png','image/png'], '/teacher-scene.js': ['teacher-scene.js','text/javascript'] };
       if (method === 'GET' && files[route]) {
         const [file, type] = files[route]; res.writeHead(200, { 'Content-Type': type + (type.startsWith('text/') ? '; charset=utf-8' : '') }); return res.end(readFileSync(join(ROOT, 'public', file)));
       }

@@ -3,13 +3,15 @@
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Calamba Institute — PhoneKeep teacher phone surrender and return records.">
+  <meta name="theme-color" content="#110c08">
   <title>Calamba Institute · PhoneKeep</title>
-  <link rel="icon" href="/school-logo.png" type="image/png"><link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/seal.png" type="image/png"><link rel="stylesheet" href="/style.css">
+  <script src="/teacher-scene.js" defer></script>
   <script src="/app.js" defer></script>
   <script src="/offline-ui.js" defer></script>
 </head>
 <body>
-  <div id="app"><div class="loading">Opening PhoneKeep…</div></div>
+  <div id="app"><div class="loading pk-boot"><img src="/seal.png" alt="" width="84" height="84"><p>Opening PhoneKeep…</p></div></div>
   <div id="toast" role="status" aria-live="polite" hidden></div>
   <dialog id="modal" aria-labelledby="modal-title"></dialog>
 </body>
